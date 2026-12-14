@@ -1,3 +1,16 @@
+reims-manager (1.0.2-6) unstable; urgency=medium
+
+  * Replace the tab strip with a custom themed sidebar layout and clarify VM
+    status and overview presentation.
+  * Keep labels, links, and USB table text legible across host GTK themes.
+  * Make the VM settings page scrollable so all controls remain reachable on
+    shorter screens.
+  * Show each USB device's physical port when available and current bus/address
+    in both interfaces to make same-port Apple re-enumeration and troubleshooting
+    clearer.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Mon, 14 Dec 2026 12:00:00 -0600
+
 reims-manager (1.0.2-5) unstable; urgency=medium
 
   * Add a Reims Manager GTK theme so the native interface has a consistent
