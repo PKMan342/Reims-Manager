@@ -27,14 +27,21 @@ headerbar, headerbar.titlebar {
   color: #f3f6fb;
   border-color: #303947;
 }
-notebook, notebook > stack, notebook > stack > *, box, grid {
+box, grid, stack {
   background-color: #101319;
   color: #edf2f7;
 }
-notebook > header { background-color: #151a22; border-color: #303947; }
-notebook > header > tabs > tab { color: #a5b0c0; padding: 9px 13px; }
-notebook > header > tabs > tab:checked { color: #edf2f7; border-color: #73a9ff; }
-label { color: #edf2f7; }
+stacksidebar.sidebar { background-color: #151a22; border-right: 1px solid #303947; padding: 12px 8px; }
+stacksidebar.sidebar row { color: #aeb9c8; border-radius: 7px; padding: 3px; }
+stacksidebar.sidebar row:selected { background-color: #293b55; color: #ffffff; }
+stacksidebar.sidebar label { color: inherit; }
+frame.app-card { background-color: #191e27; border: 1px solid #303947; border-radius: 10px; }
+frame.app-card > border { border: 0; }
+popover, menu, menuitem { background-color: #202733; color: #edf2f7; }
+separator { background-color: #303947; }
+label { color: #edf2f7; background-color: transparent; }
+linkbutton, linkbutton label { color: #9fc5ff; background-color: transparent; }
+linkbutton:hover, linkbutton:hover label { color: #c6dcff; }
 button {
   background-color: #202733;
   color: #edf2f7;
@@ -44,6 +51,7 @@ button {
 }
 button:hover { background-color: #293545; border-color: #6286ba; }
 button:checked, button:active { background-color: #293545; }
+button:disabled { background-color: #1a2029; color: #6f7b8d; border-color: #2b3441; }
 button.suggested-action { background-color: #73a9ff; color: #071628; border-color: #8bb8ff; font-weight: bold; }
 button.destructive-action { background-color: #37262d; color: #ffd1d1; border-color: #663d45; }
 entry, spinbutton, combobox, combobox button {
@@ -55,7 +63,9 @@ treeview.view, textview, list, row, frame, scrolledwindow {
   background-color: #151a22;
   color: #edf2f7;
 }
+treeview.view cell { background-color: #151a22; color: #edf2f7; }
 treeview.view:selected, row:selected { background-color: #293b55; color: #ffffff; }
+textview text { background-color: #151a22; color: #edf2f7; }
 expander { color: #edf2f7; }
 tooltip { background-color: #202733; color: #edf2f7; }
 """
@@ -87,18 +97,33 @@ class ReimsManager(Gtk.Application):
         self._theme_provider = provider
 
         self.window = Gtk.ApplicationWindow(application=self, title="Reims Manager")
-        self.window.set_default_size(860, 620)
-        header = Gtk.HeaderBar()
-        header.set_title("Reims Manager")
-        header.set_show_close_button(True)
-        self.window.set_titlebar(header)
+        self.window.set_default_size(1080, 720)
+        self.window.set_size_request(760, 520)
+        self.header = Gtk.HeaderBar()
+        self.header.set_title("Reims Manager")
+        self.header.set_subtitle(f"Release candidate · {backend.APP_VERSION}")
+        self.header.set_show_close_button(True)
+        self.window.set_titlebar(self.header)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.set_border_width(16)
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.window.add(root)
 
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
+        sidebar = Gtk.StackSidebar()
+        sidebar.set_stack(self.stack)
+        sidebar.set_size_request(185, -1)
+        sidebar.get_style_context().add_class("sidebar")
+        root.pack_start(sidebar, False, False, 0)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        content.set_border_width(18)
+        root.pack_start(content, True, True, 0)
+
         top = Gtk.Box(spacing=8)
-        root.pack_start(top, False, False, 0)
+        top.get_style_context().add_class("toolbar")
+        content.pack_start(top, False, False, 0)
         vm_label = Gtk.Label(label="Virtual machine")
         top.pack_start(vm_label, False, False, 0)
         self.vm_select = Gtk.ComboBoxText()
@@ -121,19 +146,28 @@ class ReimsManager(Gtk.Application):
         self.start_button.set_sensitive(False)
         self.stop_button.set_sensitive(False)
 
+        status_frame = Gtk.Frame()
+        status_frame.get_style_context().add_class("app-card")
+        status_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        status_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        status_inner.set_border_width(10)
+        status_frame.add(status_inner)
+        status_icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.MENU)
+        status_inner.pack_start(status_icon, False, False, 0)
         self.status = Gtk.Label(xalign=0)
         self.status.set_line_wrap(True)
         self.status.set_selectable(True)
-        root.pack_start(self.status, False, False, 0)
+        self.status.set_hexpand(True)
+        status_inner.pack_start(self.status, True, True, 0)
+        content.pack_start(status_frame, False, False, 0)
 
-        tabs = Gtk.Notebook()
-        root.pack_start(tabs, True, True, 0)
-        tabs.append_page(self.build_overview_page(), Gtk.Label(label="Overview"))
-        tabs.append_page(self.build_settings_page(), Gtk.Label(label="Settings"))
-        tabs.append_page(self.build_shared_folder_page(), Gtk.Label(label="Shared folder"))
-        tabs.append_page(self.build_updates_page(), Gtk.Label(label="Updates"))
-        tabs.append_page(self.build_usb_page(), Gtk.Label(label="USB devices"))
-        tabs.append_page(self.build_logs_page(), Gtk.Label(label="Logs"))
+        self.stack.add_titled(self.build_overview_page(), "overview", "Overview")
+        self.stack.add_titled(self.build_settings_page(), "settings", "VM settings")
+        self.stack.add_titled(self.build_shared_folder_page(), "share", "Shared folder")
+        self.stack.add_titled(self.build_updates_page(), "updates", "Updates")
+        self.stack.add_titled(self.build_usb_page(), "usb", "USB devices")
+        self.stack.add_titled(self.build_logs_page(), "logs", "Logs")
+        content.pack_start(self.stack, True, True, 0)
 
         self.window.show_all()
         self.refresh_vms()
@@ -254,13 +288,26 @@ class ReimsManager(Gtk.Application):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         page.set_border_width(18)
         heading = Gtk.Label()
-        heading.set_markup("<big><b>Virtual machine</b></big>")
+        heading.set_markup("<big><b>VM overview</b></big>")
         heading.set_xalign(0)
         page.pack_start(heading, False, False, 0)
+        intro = Gtk.Label(
+            label="Review the selected Reims virtual machine and its current hardware.",
+            xalign=0,
+        )
+        intro.get_style_context().add_class("dim-label")
+        page.pack_start(intro, False, False, 0)
         self.overview = Gtk.Label(xalign=0, yalign=0)
         self.overview.set_selectable(True)
         self.overview.set_line_wrap(True)
-        page.pack_start(self.overview, False, False, 0)
+        summary = Gtk.Frame()
+        summary.get_style_context().add_class("app-card")
+        summary.set_shadow_type(Gtk.ShadowType.NONE)
+        summary_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        summary_box.set_border_width(15)
+        summary_box.pack_start(self.overview, False, False, 0)
+        summary.add(summary_box)
+        page.pack_start(summary, False, False, 0)
         guide = Gtk.LinkButton.new_with_label(
             "https://github.com/steelbrain/reims-vgpu",
             "Reims installation and setup guide",
@@ -270,17 +317,22 @@ class ReimsManager(Gtk.Application):
         return page
 
     def build_settings_page(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_border_width(18)
+        page = Gtk.ScrolledWindow()
+        page.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        form.set_border_width(18)
+        form.set_halign(Gtk.Align.FILL)
+        page.add(form)
         hint = Gtk.Label(
             label="These changes apply the next time the VM starts. Stop the VM before saving.",
             xalign=0,
         )
         hint.set_line_wrap(True)
-        page.pack_start(hint, False, False, 0)
+        form.pack_start(hint, False, False, 0)
 
         grid = Gtk.Grid(column_spacing=18, row_spacing=12)
-        page.pack_start(grid, False, False, 0)
+        grid.set_halign(Gtk.Align.START)
+        form.pack_start(grid, False, False, 0)
         self.settings_controls = []
 
         self.cpu_spin = Gtk.SpinButton.new_with_range(1, 4, 1)
@@ -332,7 +384,7 @@ class ReimsManager(Gtk.Application):
         self.save_settings_button = Gtk.Button(label="Save settings")
         self.save_settings_button.set_halign(Gtk.Align.START)
         self.save_settings_button.connect("clicked", self.save_settings)
-        page.pack_start(self.save_settings_button, False, False, 0)
+        form.pack_start(self.save_settings_button, False, False, 0)
         self.settings_controls.append(self.save_settings_button)
         self.set_settings_sensitive(False)
         return page
@@ -454,9 +506,9 @@ class ReimsManager(Gtk.Application):
         hint.set_line_wrap(True)
         page.pack_start(hint, False, False, 0)
 
-        self.usb_store = Gtk.ListStore(str, str, str, str, str, bool, bool)
+        self.usb_store = Gtk.ListStore(str, str, str, str, str, bool, bool, str)
         self.usb_view = Gtk.TreeView(model=self.usb_store)
-        for title, col in (("Device", 0), ("Status", 3)):
+        for title, col in (("Device", 0), ("USB location", 7), ("Status", 3)):
             renderer = Gtk.CellRendererText()
             self.usb_view.append_column(Gtk.TreeViewColumn(title, renderer, text=col))
         self.usb_view.get_selection().connect("changed", self.on_usb_selection)
@@ -593,6 +645,7 @@ class ReimsManager(Gtk.Application):
         details = row.get("details", {})
         state = row.get("state", "unknown")
         self.status.set_text(f"{name}  ·  {state.title()}")
+        self.header.set_subtitle(f"{name} · {state.title()}")
         fields = (
             ("Status", state.title()),
             ("CPU cores", details.get("cpus", "Unknown")),
@@ -730,7 +783,7 @@ class ReimsManager(Gtk.Application):
             self.usb_scan_button.set_sensitive(True)
             self.usb_store.clear()
             if error:
-                self.usb_store.append([error, "", "", "", "", False, False])
+                self.usb_store.append([error, "", "", "", "", False, False, ""])
                 return
             rows, capacity = rows
             self.usb_capacity_label.set_text(
@@ -758,6 +811,8 @@ class ReimsManager(Gtk.Application):
                     device["id"],
                     bool(device.get("attached")),
                     bool(device.get("already_represented")),
+                    (f"Port {device['host_port']} · " if device.get("host_port") else "")
+                    + f"USB {int(device['bus']):03d}:{int(device['address']):03d}",
                 ])
 
         self.background(lambda: (backend.list_usb_devices(name), backend.usb_capacity(name)), done)
