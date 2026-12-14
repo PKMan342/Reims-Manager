@@ -74,6 +74,7 @@
     th { color: var(--muted); font-size: 12px; font-weight: 550; }
     td.device { min-width: 220px; }
     .usb-device-hint { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .usb-device-meta { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; font-family: ui-monospace, monospace; }
     .usb-note { margin: 0 0 13px; color: var(--muted); }
     pre { min-height: 120px; max-height: 420px; overflow: auto; background: #0c1016; border: 1px solid var(--stroke); border-radius: 9px; padding: 13px; color: #c7d5e8; white-space: pre-wrap; overflow-wrap: anywhere; }
     .empty { border: 1px dashed #475365; border-radius: 14px; padding: 36px; color: var(--muted); text-align: center; }
@@ -204,7 +205,7 @@
             <div class="toolbar" style="margin-top:14px">
               <button id="check-updates" class="primary" type="button">Check for Updates</button>
             </div>
-            <p id="update-status" class="hint" aria-live="polite">Installed version: 1.0.2-5</p>
+            <p id="update-status" class="hint" aria-live="polite">Installed version: 1.0.2-6</p>
             <p><a id="update-link" hidden target="_blank" rel="noopener noreferrer">Download update</a></p>
           </div>
         </section>
@@ -368,6 +369,10 @@
               name.append(document.createElement('br'), tip);
             }
           }
+          const location = document.createElement('small');
+          location.className = 'usb-device-meta';
+          location.textContent = `${device.host_port ? `Port ${device.host_port} · ` : ''}USB ${String(device.bus).padStart(3,'0')}:${String(device.address).padStart(3,'0')}`;
+          name.append(document.createElement('br'), location);
           const state = document.createElement('td');
           state.textContent=device.attached
             ? (device.attached_to_running_vm ? (device.available_on_host ? 'Connected to VM' : 'In use by VM') : 'Returned to Linux (VM stopped)')
