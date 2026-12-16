@@ -9,10 +9,66 @@ import threading
 import time
 
 import gi
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 import app as backend
+
+
+APP_CSS = b"""
+* { color: #edf2f7; }
+window, window.background, dialog, dialog.background {
+  background-color: #101319;
+  color: #edf2f7;
+}
+headerbar, headerbar.titlebar {
+  background-color: #171d27;
+  color: #f3f6fb;
+  border-color: #303947;
+}
+box, grid, stack {
+  background-color: #101319;
+  color: #edf2f7;
+}
+stacksidebar.sidebar { background-color: #151a22; border-right: 1px solid #303947; padding: 12px 8px; }
+stacksidebar.sidebar row { color: #aeb9c8; border-radius: 7px; padding: 3px; }
+stacksidebar.sidebar row:selected { background-color: #293b55; color: #ffffff; }
+stacksidebar.sidebar label { color: inherit; }
+frame.app-card { background-color: #191e27; border: 1px solid #303947; border-radius: 10px; }
+frame.app-card > border { border: 0; }
+popover, menu, menuitem { background-color: #202733; color: #edf2f7; }
+separator { background-color: #303947; }
+label { color: #edf2f7; background-color: transparent; }
+linkbutton, linkbutton label { color: #9fc5ff; background-color: transparent; }
+linkbutton:hover, linkbutton:hover label { color: #c6dcff; }
+button {
+  background-color: #202733;
+  color: #edf2f7;
+  border: 1px solid #354153;
+  border-radius: 7px;
+  padding: 6px 11px;
+}
+button:hover { background-color: #293545; border-color: #6286ba; }
+button:checked, button:active { background-color: #293545; }
+button:disabled { background-color: #1a2029; color: #6f7b8d; border-color: #2b3441; }
+button.suggested-action { background-color: #73a9ff; color: #071628; border-color: #8bb8ff; font-weight: bold; }
+button.destructive-action { background-color: #37262d; color: #ffd1d1; border-color: #663d45; }
+entry, spinbutton, combobox, combobox button {
+  background-color: #121720;
+  color: #edf2f7;
+  border-color: #354153;
+}
+treeview.view, textview, list, row, frame, scrolledwindow {
+  background-color: #151a22;
+  color: #edf2f7;
+}
+treeview.view cell { background-color: #151a22; color: #edf2f7; }
+treeview.view:selected, row:selected { background-color: #293b55; color: #ffffff; }
+textview text { background-color: #151a22; color: #edf2f7; }
+expander { color: #edf2f7; }
+tooltip { background-color: #202733; color: #edf2f7; }
+"""
 
 
 class ReimsManager(Gtk.Application):
@@ -21,6 +77,8 @@ class ReimsManager(Gtk.Application):
         self.vm_rows = []
         self.gpu_rows = []
         self.action_in_progress = False
+        self.create_in_progress = False
+        self.window_maximized = False
         self.usb_action_in_progress = False
         self.usb_scan_in_progress = False
         self.status_after_refresh = None
@@ -31,19 +89,49 @@ class ReimsManager(Gtk.Application):
             self.window.present()
             return
 
-        self.window = Gtk.ApplicationWindow(application=self, title="Reims Manager")
-        self.window.set_default_size(860, 620)
-        header = Gtk.HeaderBar()
-        header.set_title("Reims Manager")
-        header.set_show_close_button(True)
-        self.window.set_titlebar(header)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(APP_CSS)
+        screen = Gdk.Screen.get_default()
+        if screen:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        self._theme_provider = provider
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.set_border_width(16)
+        self.window = Gtk.ApplicationWindow(application=self, title="Reims Manager")
+        self.window.set_default_size(1080, 720)
+        self.window.set_size_request(760, 520)
+        self.header = Gtk.HeaderBar()
+        self.header.set_title("Reims Manager")
+        release_channel = "Pre-release" if backend.APP_PRERELEASE else "Stable"
+        self.header.set_subtitle(f"{release_channel} · {backend.APP_VERSION}")
+        self.header.set_decoration_layout("menu:minimize,maximize,close")
+        self.header.set_show_close_button(True)
+        self.window.set_titlebar(self.header)
+        self.zoom_button = Gtk.Button(label="Zoom")
+        self.zoom_button.set_tooltip_text("Maximize Reims Manager while keeping the Linux window controls visible")
+        self.zoom_button.connect("clicked", self.toggle_maximize)
+        self.header.pack_end(self.zoom_button)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.window.add(root)
 
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
+        sidebar = Gtk.StackSidebar()
+        sidebar.set_stack(self.stack)
+        sidebar.set_size_request(185, -1)
+        sidebar.get_style_context().add_class("sidebar")
+        root.pack_start(sidebar, False, False, 0)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        content.set_border_width(18)
+        root.pack_start(content, True, True, 0)
+
         top = Gtk.Box(spacing=8)
-        root.pack_start(top, False, False, 0)
+        top.get_style_context().add_class("toolbar")
+        content.pack_start(top, False, False, 0)
         vm_label = Gtk.Label(label="Virtual machine")
         top.pack_start(vm_label, False, False, 0)
         self.vm_select = Gtk.ComboBoxText()
@@ -56,31 +144,366 @@ class ReimsManager(Gtk.Application):
         self.refresh_button.connect("clicked", lambda *_: self.refresh_vms())
         top.pack_start(self.refresh_button, False, False, 0)
         self.start_button = Gtk.Button(label="Start")
+        self.start_button.get_style_context().add_class("suggested-action")
         self.start_button.connect("clicked", lambda *_: self.run_action("start"))
         top.pack_start(self.start_button, False, False, 0)
         self.stop_button = Gtk.Button(label="Stop")
+        self.stop_button.get_style_context().add_class("destructive-action")
         self.stop_button.connect("clicked", lambda *_: self.run_action("stop"))
         top.pack_start(self.stop_button, False, False, 0)
+        self.delete_button = Gtk.Button(label="Delete VM…")
+        self.delete_button.get_style_context().add_class("destructive-action")
+        self.delete_button.connect("clicked", self.confirm_delete_vm)
+        top.pack_start(self.delete_button, False, False, 0)
         self.start_button.set_sensitive(False)
         self.stop_button.set_sensitive(False)
+        self.delete_button.set_sensitive(False)
 
+        status_frame = Gtk.Frame()
+        status_frame.get_style_context().add_class("app-card")
+        status_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        status_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        status_inner.set_border_width(10)
+        status_frame.add(status_inner)
+        status_icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.MENU)
+        status_inner.pack_start(status_icon, False, False, 0)
         self.status = Gtk.Label(xalign=0)
         self.status.set_line_wrap(True)
         self.status.set_selectable(True)
-        root.pack_start(self.status, False, False, 0)
+        self.status.set_hexpand(True)
+        status_inner.pack_start(self.status, True, True, 0)
+        content.pack_start(status_frame, False, False, 0)
 
-        tabs = Gtk.Notebook()
-        root.pack_start(tabs, True, True, 0)
-        tabs.append_page(self.build_overview_page(), Gtk.Label(label="Overview"))
-        tabs.append_page(self.build_settings_page(), Gtk.Label(label="Settings"))
-        tabs.append_page(self.build_shared_folder_page(), Gtk.Label(label="Shared folder"))
-        tabs.append_page(self.build_updates_page(), Gtk.Label(label="Updates"))
-        tabs.append_page(self.build_usb_page(), Gtk.Label(label="USB devices"))
-        tabs.append_page(self.build_logs_page(), Gtk.Label(label="Logs"))
+        self.stack.add_titled(self.build_overview_page(), "overview", "Overview")
+        self.stack.add_titled(self.build_create_vm_page(), "create-vm", "Create macOS VM")
+        self.stack.add_titled(self.build_settings_page(), "settings", "VM settings")
+        self.stack.add_titled(self.build_shared_folder_page(), "share", "Shared folder")
+        self.stack.add_titled(self.build_updates_page(), "updates", "Updates")
+        self.stack.add_titled(self.build_usb_page(), "usb", "USB devices")
+        self.stack.add_titled(self.build_logs_page(), "logs", "Logs")
+        content.pack_start(self.stack, True, True, 0)
 
         self.window.show_all()
         self.refresh_vms()
         self.load_update_preferences()
+
+    def toggle_maximize(self, *_):
+        if self.window_maximized:
+            self.window.unmaximize()
+            self.zoom_button.set_label("Zoom")
+            self.window_maximized = False
+        else:
+            self.window.maximize()
+            self.zoom_button.set_label("Restore")
+            self.window_maximized = True
+
+    def build_create_vm_page(self):
+        page = Gtk.ScrolledWindow()
+        page.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
+        form.set_border_width(18)
+        page.add(form)
+
+        heading = Gtk.Label()
+        heading.set_markup("<big><b>Create a macOS virtual machine</b></big>")
+        heading.set_xalign(0)
+        form.pack_start(heading, False, False, 0)
+        intro = Gtk.Label(
+            label="Answer the basic setup questions, or open Advanced options for display and device settings. Reims downloads Apple's macOS recovery image and creates the VM in your Reims VM folder.",
+            xalign=0,
+        )
+        intro.set_line_wrap(True)
+        form.pack_start(intro, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=16, row_spacing=11)
+        grid.set_halign(Gtk.Align.START)
+        form.pack_start(grid, False, False, 0)
+        self.create_controls = []
+
+        self.create_name = Gtk.Entry()
+        self.create_name.set_placeholder_text("e.g. Sequoia")
+        self._add_create_row(grid, 0, "VM name", self.create_name)
+
+        self.create_macos = Gtk.ComboBoxText()
+        for value, label in (
+            ("26", "macOS 26 · Tahoe"),
+            ("15", "macOS 15 · Sequoia"),
+            ("14", "macOS 14 · Sonoma"),
+            ("13", "macOS 13 · Ventura"),
+            ("12", "macOS 12 · Monterey"),
+            ("11", "macOS 11 · Big Sur"),
+        ):
+            self.create_macos.append(value, label)
+        self.create_macos.set_active_id("15")
+        self._add_create_row(grid, 1, "macOS version", self.create_macos)
+        macos_27_note = Gtk.Label(
+            label="macOS 27 · This OS will come in a future update.", xalign=0
+        )
+        macos_27_note.get_style_context().add_class("dim-label")
+        grid.attach(macos_27_note, 1, 2, 1, 1)
+
+        self.create_cpus = Gtk.ComboBoxText()
+        for value in ("1", "2", "4", "6", "8", "12"):
+            self.create_cpus.append(value, f"{value} CPU cores")
+        self.create_cpus.set_active_id("4")
+        self._add_create_row(grid, 3, "CPU cores", self.create_cpus)
+
+        self.create_memory = Gtk.ComboBoxText()
+        for value in ("4", "8", "12", "16"):
+            self.create_memory.append(value, f"{value} GB RAM")
+        self.create_memory.set_active_id("8")
+        self._add_create_row(grid, 4, "Memory", self.create_memory)
+
+        self.create_disk = Gtk.ComboBoxText()
+        for value in ("64", "128", "256", "512"):
+            self.create_disk.append(value, f"{value} GB virtual disk")
+        self.create_disk.set_active_id("128")
+        self._add_create_row(grid, 5, "Storage", self.create_disk)
+
+        self.create_gpu = Gtk.ComboBoxText()
+        self.create_gpu.append("auto", "Auto select (recommended)")
+        self._add_create_row(grid, 6, "Host GPU", self.create_gpu)
+
+        self.create_resources = Gtk.Label(label="Checking host memory and free storage…", xalign=0)
+        self.create_resources.set_line_wrap(True)
+        self.create_resources.get_style_context().add_class("dim-label")
+        form.pack_start(self.create_resources, False, False, 0)
+
+        storage_note = Gtk.Label(
+            label="The virtual disk grows as macOS uses it, up to the size you choose. Keep free space on Linux so the host disk cannot fill up.",
+            xalign=0,
+        )
+        storage_note.set_line_wrap(True)
+        form.pack_start(storage_note, False, False, 0)
+
+        advanced = Gtk.Expander(label="Advanced options")
+        advanced_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        advanced_box.set_border_width(10)
+        advanced.add(advanced_box)
+        advanced_grid = Gtk.Grid(column_spacing=16, row_spacing=10)
+        advanced_box.pack_start(advanced_grid, False, False, 0)
+
+        self.create_graphics = Gtk.ComboBoxText()
+        self.create_graphics.append("reims-vgpu", "Reims vGPU (accelerated)")
+        self.create_graphics.append("vmware-svga", "VMware SVGA (compatibility)")
+        self.create_graphics.set_active_id("reims-vgpu")
+        self.create_graphics.connect("changed", self.on_create_graphics_changed)
+        self._add_create_row(advanced_grid, 0, "Graphics backend", self.create_graphics)
+
+        self.create_resolution = Gtk.ComboBoxText()
+        for value, label in (("host", "Match host screen"), ("1920x1080", "1920 × 1080"),
+                             ("1600x900", "1600 × 900"), ("1280x800", "1280 × 800"),
+                             ("1280x720", "1280 × 720")):
+            self.create_resolution.append(value, label)
+        self.create_resolution.set_active_id("host")
+        self._add_create_row(advanced_grid, 1, "Resolution", self.create_resolution)
+
+        self.create_refresh = Gtk.ComboBoxText()
+        for value, label in (("auto", "Automatic"), ("60", "60 Hz"), ("120", "120 Hz")):
+            self.create_refresh.append(value, label)
+        self.create_refresh.set_active_id("auto")
+        self._add_create_row(advanced_grid, 2, "Refresh rate", self.create_refresh)
+
+        self.create_displays = Gtk.ComboBoxText()
+        for value in ("1", "2", "3", "4"):
+            self.create_displays.append(value, f"{value} display" if value == "1" else f"{value} displays")
+        self.create_displays.set_active_id("1")
+        self._add_create_row(advanced_grid, 3, "Displays", self.create_displays)
+
+        self.create_borderless = Gtk.Switch()
+        self.create_borderless.set_active(True)
+        self._add_create_row(advanced_grid, 4, "Borderless VM windows", self.create_borderless)
+        self.create_audio = Gtk.Switch()
+        self.create_audio.set_active(True)
+        self._add_create_row(advanced_grid, 5, "VM audio", self.create_audio)
+        self.create_network = Gtk.Switch()
+        self.create_network.set_active(True)
+        self._add_create_row(advanced_grid, 6, "VM network", self.create_network)
+        self.create_logs = Gtk.Switch()
+        self._add_create_row(advanced_grid, 7, "Keep diagnostic logs", self.create_logs)
+        self.create_start_after = Gtk.Switch()
+        self._add_create_row(advanced_grid, 8, "Start after creation", self.create_start_after)
+        form.pack_start(advanced, False, False, 0)
+
+        self.create_progress = Gtk.ProgressBar()
+        self.create_progress.set_show_text(True)
+        self.create_progress.set_text("Ready")
+        form.pack_start(self.create_progress, False, False, 0)
+        self.create_button = Gtk.Button(label="Create macOS VM")
+        self.create_button.get_style_context().add_class("suggested-action")
+        self.create_button.set_halign(Gtk.Align.START)
+        self.create_button.connect("clicked", self.on_create_vm)
+        form.pack_start(self.create_button, False, False, 0)
+        self._refresh_create_resources()
+        self._refresh_create_gpus()
+        return page
+
+    def _add_create_row(self, grid, row, title, control):
+        label = Gtk.Label(label=title, xalign=0)
+        label.set_hexpand(True)
+        grid.attach(label, 0, row, 1, 1)
+        grid.attach(control, 1, row, 1, 1)
+        self.create_controls.append(control)
+
+    def _refresh_create_resources(self):
+        def done(resources, error):
+            if error:
+                self.create_resources.set_text(error)
+                return False
+            self.create_resources.set_text(
+                f"Host: {resources['cpus']} CPU cores · {resources['memory_gb']} GB RAM · "
+                f"{resources['free_disk_gb']} GB free where Reims stores VMs."
+            )
+            allowed = [v for v in (4, 8, 12, 16) if v <= resources["max_vm_memory_gb"]]
+            if allowed:
+                self.create_memory.remove_all()
+                for value in allowed:
+                    self.create_memory.append(str(value), f"{value} GB RAM")
+                self.create_memory.set_active_id(str(16 if 16 in allowed else allowed[-1]))
+            cpus = [v for v in (1, 2, 4, 6, 8, 12) if v <= resources["cpus"]]
+            if cpus:
+                self.create_cpus.remove_all()
+                for value in cpus:
+                    self.create_cpus.append(str(value), f"{value} CPU cores")
+                self.create_cpus.set_active_id(str(4 if 4 in cpus else cpus[-1]))
+            return False
+
+        self.background(backend.host_resources, done, set_status=False)
+
+    def _refresh_create_gpus(self):
+        def done(gpus, error):
+            if error:
+                self.create_resources.set_text(
+                    f"Host capacity is available. GPU scan failed: {error}"
+                )
+                return False
+            self.create_gpu.remove_all()
+            self.create_gpu.append("auto", "Auto select (recommended)")
+            for gpu in gpus:
+                self.create_gpu.append(gpu["number"], gpu["label"])
+            self.create_gpu.set_active_id("auto")
+            return False
+
+        self.background(backend.gpu_list, done, set_status=False)
+
+    def on_create_graphics_changed(self, *_):
+        accelerated = (self.create_graphics.get_active_id() or "reims-vgpu") == "reims-vgpu"
+        if not accelerated:
+            self.create_displays.set_active_id("1")
+        self.create_gpu.set_sensitive(accelerated)
+        self.create_displays.set_sensitive(accelerated)
+
+    def on_create_vm(self, *_):
+        if self.create_in_progress:
+            return
+        name = self.create_name.get_text().strip()
+        if not name:
+            self.status.set_text("Enter a name for the new VM.")
+            self.create_name.grab_focus()
+            return
+        payload = {
+            "name": name,
+            "macos": self.create_macos.get_active_id() or "15",
+            "cpus": self.create_cpus.get_active_id() or "4",
+            "memory": self.create_memory.get_active_id() or "8",
+            "disk_size": self.create_disk.get_active_id() or "128",
+            "gpu": self.create_gpu.get_active_id() or "auto",
+            "graphics": self.create_graphics.get_active_id() or "reims-vgpu",
+            "resolution": self.create_resolution.get_active_id() or "host",
+            "refresh": self.create_refresh.get_active_id() or "auto",
+            "displays": self.create_displays.get_active_id() or "1",
+            "borderless": self.create_borderless.get_active(),
+            "audio": self.create_audio.get_active(),
+            "network": self.create_network.get_active(),
+            "logs": self.create_logs.get_active(),
+            "start_after": self.create_start_after.get_active(),
+        }
+        self.create_in_progress = True
+        self.create_button.set_sensitive(False)
+        for control in self.create_controls:
+            control.set_sensitive(False)
+        self.create_progress.set_text("Downloading macOS recovery and preparing VM…")
+        self.create_progress.set_fraction(0.0)
+        self.create_pulse = GLib.timeout_add(120, self._pulse_create_progress)
+        self.status.set_text("Creating VM. Keep Reims Manager open until it finishes.")
+
+        def done(result, error):
+            if getattr(self, "create_pulse", None):
+                GLib.source_remove(self.create_pulse)
+                self.create_pulse = None
+            self.create_in_progress = False
+            self.create_button.set_sensitive(True)
+            for control in self.create_controls:
+                control.set_sensitive(True)
+            self.on_create_graphics_changed()
+            if error:
+                self.create_progress.set_text("Creation failed")
+                self.create_progress.set_fraction(0.0)
+                self.status.set_text(error)
+            else:
+                self.create_progress.set_text(f"Created {name}")
+                self.create_progress.set_fraction(1.0)
+                self.status_after_refresh = result
+                self.refresh_vms()
+                self.stack.set_visible_child_name("overview")
+            return False
+
+        self.background(lambda: backend.create_vm(payload), done, set_status=False)
+
+    def _pulse_create_progress(self):
+        if not self.create_in_progress:
+            return False
+        self.create_progress.pulse()
+        return True
+
+    def confirm_delete_vm(self, *_):
+        name = self.selected_vm()
+        if not name:
+            return
+        row = next((item for item in self.vm_rows if item["name"] == name), None)
+        if not row or row.get("state") not in ("stopped", "broken"):
+            self.status.set_text("Only a stopped or broken VM can be deleted.")
+            return
+        dialog = Gtk.Dialog(
+            title="Delete VM and its files?",
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL,
+        )
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Delete VM and files", Gtk.ResponseType.ACCEPT)
+        body = dialog.get_content_area()
+        body.set_spacing(10)
+        body.set_border_width(16)
+        warning = Gtk.Label(
+            label=(f"This permanently deletes '{name}' and its Reims VM directory, "
+                   "including the macOS disk. This cannot be undone."),
+            xalign=0,
+        )
+        warning.set_line_wrap(True)
+        body.pack_start(warning, False, False, 0)
+        body.pack_start(Gtk.Label(label=f"Type {name} to confirm:", xalign=0), False, False, 0)
+        confirm_entry = Gtk.Entry()
+        confirm_entry.set_activates_default(True)
+        confirm_entry.set_width_chars(max(20, len(name)))
+        body.pack_start(confirm_entry, False, False, 0)
+        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+        dialog.show_all()
+        response = dialog.run()
+        confirmed = response == Gtk.ResponseType.ACCEPT and confirm_entry.get_text().strip() == name
+        dialog.destroy()
+        if not confirmed:
+            if response == Gtk.ResponseType.ACCEPT:
+                self.status.set_text("VM was not deleted because the confirmation name did not match.")
+            return
+        self.delete_button.set_sensitive(False)
+        self.status.set_text(f"Deleting {name} and its VM files…")
+
+        def done(result, error):
+            self.status_after_refresh = error or result
+            self.refresh_vms()
+            return False
+
+        self.background(lambda: backend.delete_vm(name), done, set_status=False)
 
     def build_updates_page(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -91,7 +514,7 @@ class ReimsManager(Gtk.Application):
         page.pack_start(heading, False, False, 0)
 
         explanation = Gtk.Label(
-            label="Check GitHub over HTTPS for a newer Reims Manager release. Enabling automatic checks checks now and on app launch, at most once per day. Updates are never installed without your action. Linux Mint Update Manager needs a signed APT repository; this release does not configure one.",
+            label="Check GitHub over HTTPS for a newer Reims Manager release. Enabling automatic checks checks now and on app launch, at most once per day. Updates are never installed without your action. Showing releases in Linux distribution update managers requires signed package repositories; this release does not configure them.",
             xalign=0,
         )
         explanation.set_line_wrap(True)
@@ -197,13 +620,26 @@ class ReimsManager(Gtk.Application):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         page.set_border_width(18)
         heading = Gtk.Label()
-        heading.set_markup("<big><b>Virtual machine</b></big>")
+        heading.set_markup("<big><b>VM overview</b></big>")
         heading.set_xalign(0)
         page.pack_start(heading, False, False, 0)
+        intro = Gtk.Label(
+            label="Review the selected Reims virtual machine and its current hardware.",
+            xalign=0,
+        )
+        intro.get_style_context().add_class("dim-label")
+        page.pack_start(intro, False, False, 0)
         self.overview = Gtk.Label(xalign=0, yalign=0)
         self.overview.set_selectable(True)
         self.overview.set_line_wrap(True)
-        page.pack_start(self.overview, False, False, 0)
+        summary = Gtk.Frame()
+        summary.get_style_context().add_class("app-card")
+        summary.set_shadow_type(Gtk.ShadowType.NONE)
+        summary_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        summary_box.set_border_width(15)
+        summary_box.pack_start(self.overview, False, False, 0)
+        summary.add(summary_box)
+        page.pack_start(summary, False, False, 0)
         guide = Gtk.LinkButton.new_with_label(
             "https://github.com/steelbrain/reims-vgpu",
             "Reims installation and setup guide",
@@ -213,17 +649,22 @@ class ReimsManager(Gtk.Application):
         return page
 
     def build_settings_page(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_border_width(18)
+        page = Gtk.ScrolledWindow()
+        page.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        form.set_border_width(18)
+        form.set_halign(Gtk.Align.FILL)
+        page.add(form)
         hint = Gtk.Label(
             label="These changes apply the next time the VM starts. Stop the VM before saving.",
             xalign=0,
         )
         hint.set_line_wrap(True)
-        page.pack_start(hint, False, False, 0)
+        form.pack_start(hint, False, False, 0)
 
         grid = Gtk.Grid(column_spacing=18, row_spacing=12)
-        page.pack_start(grid, False, False, 0)
+        grid.set_halign(Gtk.Align.START)
+        form.pack_start(grid, False, False, 0)
         self.settings_controls = []
 
         self.cpu_spin = Gtk.SpinButton.new_with_range(1, 4, 1)
@@ -241,8 +682,6 @@ class ReimsManager(Gtk.Application):
         self.graphics_combo.append("reims-vgpu", "Reims vGPU (accelerated)")
         self.graphics_combo.append("vmware-svga", "VMware SVGA (compatibility, no acceleration)")
         self.add_setting_row(grid, 3, "Graphics backend", self.graphics_combo)
-        self.video_acceleration_switch = Gtk.Switch()
-        self.add_setting_row(grid, 4, "Video acceleration", self.video_acceleration_switch)
 
         self.resolution_combo = Gtk.ComboBoxText()
         for value, label in (
@@ -253,29 +692,27 @@ class ReimsManager(Gtk.Application):
             ("1280x720", "1280 × 720"),
         ):
             self.resolution_combo.append(value, label)
-        self.add_setting_row(grid, 5, "Resolution", self.resolution_combo)
+        self.add_setting_row(grid, 4, "Resolution", self.resolution_combo)
 
         self.refresh_combo = Gtk.ComboBoxText()
         self.refresh_combo.append("host", "Host refresh rate")
         self.refresh_combo.append("60", "60 Hz")
         self.refresh_combo.append("120", "120 Hz")
-        self.add_setting_row(grid, 6, "Refresh rate", self.refresh_combo)
+        self.add_setting_row(grid, 5, "Refresh rate", self.refresh_combo)
 
-        self.hidpi_switch = Gtk.Switch()
-        self.add_setting_row(grid, 7, "HiDPI display", self.hidpi_switch)
         self.borderless_switch = Gtk.Switch()
-        self.add_setting_row(grid, 8, "Borderless window", self.borderless_switch)
+        self.add_setting_row(grid, 6, "Borderless window", self.borderless_switch)
         self.audio_switch = Gtk.Switch()
-        self.add_setting_row(grid, 9, "Audio", self.audio_switch)
+        self.add_setting_row(grid, 7, "Audio", self.audio_switch)
         self.network_switch = Gtk.Switch()
-        self.add_setting_row(grid, 10, "Network", self.network_switch)
+        self.add_setting_row(grid, 8, "Network", self.network_switch)
         self.logs_switch = Gtk.Switch()
-        self.add_setting_row(grid, 11, "Diagnostic logs", self.logs_switch)
+        self.add_setting_row(grid, 9, "Diagnostic logs", self.logs_switch)
 
         self.save_settings_button = Gtk.Button(label="Save settings")
         self.save_settings_button.set_halign(Gtk.Align.START)
         self.save_settings_button.connect("clicked", self.save_settings)
-        page.pack_start(self.save_settings_button, False, False, 0)
+        form.pack_start(self.save_settings_button, False, False, 0)
         self.settings_controls.append(self.save_settings_button)
         self.set_settings_sensitive(False)
         return page
@@ -397,9 +834,9 @@ class ReimsManager(Gtk.Application):
         hint.set_line_wrap(True)
         page.pack_start(hint, False, False, 0)
 
-        self.usb_store = Gtk.ListStore(str, str, str, str, str, bool)
+        self.usb_store = Gtk.ListStore(str, str, str, str, str, bool, bool, str)
         self.usb_view = Gtk.TreeView(model=self.usb_store)
-        for title, col in (("Device", 0), ("Status", 3)):
+        for title, col in (("Device", 0), ("USB location", 7), ("Status", 3)):
             renderer = Gtk.CellRendererText()
             self.usb_view.append_column(Gtk.TreeViewColumn(title, renderer, text=col))
         self.usb_view.get_selection().connect("changed", self.on_usb_selection)
@@ -410,6 +847,10 @@ class ReimsManager(Gtk.Application):
 
         toolbar = Gtk.Box(spacing=8)
         page.pack_start(toolbar, False, False, 0)
+        self.usb_capacity_label = Gtk.Label(
+            label="Physical device slots: 0 / 4 · virtual keyboard and mouse excluded", xalign=0
+        )
+        page.pack_start(self.usb_capacity_label, False, False, 0)
         scan = Gtk.Button(label="Scan now")
         scan.connect("clicked", lambda *_: self.refresh_usb())
         toolbar.pack_start(scan, False, False, 0)
@@ -493,12 +934,13 @@ class ReimsManager(Gtk.Application):
                 self.vm_select.remove_all()
                 self.start_button.set_sensitive(False)
                 self.stop_button.set_sensitive(False)
+                self.delete_button.set_sensitive(False)
                 self.set_settings_sensitive(False)
                 for control in getattr(self, "share_controls", []):
                     control.set_sensitive(False)
                 self.overview.set_text(
                     "Welcome to Reims Manager\n\n"
-                    "Install Reims vGPU and create a VM to get started. This app manages VMs created by Reims; it does not create a VM or download macOS.\n\n"
+                    "Install Reims vGPU to create or manage macOS VMs. Open Create macOS VM to set one up.\n\n"
                     f"Setup check: {error}"
                 )
                 return
@@ -514,10 +956,11 @@ class ReimsManager(Gtk.Application):
                     self.status.set_text(self.status_after_refresh)
                     self.status_after_refresh = None
             else:
-                self.status.set_text("No Reims VMs found. Create one with Reims, then refresh.")
-                self.overview.set_text("No virtual machines found\n\nCreate a VM with Reims, then choose Refresh.")
+                self.status.set_text("No Reims VMs found. Use Create macOS VM to start a setup.")
+                self.overview.set_text("No virtual machines found\n\nOpen Create macOS VM to set one up.")
                 self.start_button.set_sensitive(False)
                 self.stop_button.set_sensitive(False)
+                self.delete_button.set_sensitive(False)
                 self.set_settings_sensitive(False)
                 for control in self.share_controls:
                     control.set_sensitive(False)
@@ -532,6 +975,7 @@ class ReimsManager(Gtk.Application):
         details = row.get("details", {})
         state = row.get("state", "unknown")
         self.status.set_text(f"{name}  ·  {state.title()}")
+        self.header.set_subtitle(f"{name} · {state.title()}")
         fields = (
             ("Status", state.title()),
             ("CPU cores", details.get("cpus", "Unknown")),
@@ -543,11 +987,14 @@ class ReimsManager(Gtk.Application):
         )
         self.overview.set_text("\n".join(f"{label}:  {value}" for label, value in fields))
         running = state == "running"
-        self.start_button.set_sensitive(not running and not self.action_in_progress)
+        stopped = state == "stopped"
+        deletable = state in ("stopped", "broken") and row.get("pid") is None
+        self.start_button.set_sensitive(stopped and not self.action_in_progress)
         self.stop_button.set_sensitive(running and not self.action_in_progress)
-        self.set_settings_sensitive(not running and not self.action_in_progress)
+        self.delete_button.set_sensitive(deletable and not self.action_in_progress)
+        self.set_settings_sensitive(stopped and not self.action_in_progress)
         for control in self.share_controls:
-            control.set_sensitive(not running and not self.action_in_progress)
+            control.set_sensitive(stopped and not self.action_in_progress)
         self.show_shared_folder(details)
         self.refresh_usb()
         self.load_settings(name, details)
@@ -565,10 +1012,6 @@ class ReimsManager(Gtk.Application):
         refresh_id = refresh.group(1) if refresh else "host"
         self.refresh_combo.set_active_id(refresh_id if refresh_id in ("60", "120") else "host")
         self.borderless_switch.set_active("borderless" in display.lower())
-        self.hidpi_switch.set_active("hidpi" in display.lower())
-        self.video_acceleration_switch.set_active(
-            details.get("video", "on").lower().startswith("on")
-        )
         graphics = details.get("graphics", "reims-vgpu").lower()
         self.graphics_combo.set_active_id(
             "vmware-svga" if "vmware-svga" in graphics else "reims-vgpu"
@@ -617,8 +1060,6 @@ class ReimsManager(Gtk.Application):
             "graphics": self.graphics_combo.get_active_id() or "reims-vgpu",
             "resolution": self.resolution_combo.get_active_id() or "host",
             "refresh": self.refresh_combo.get_active_id() or "host",
-            "video_acceleration": self.video_acceleration_switch.get_active(),
-            "hidpi": self.hidpi_switch.get_active(),
             "borderless": self.borderless_switch.get_active(),
             "audio": self.audio_switch.get_active(),
             "network": self.network_switch.get_active(),
@@ -641,6 +1082,7 @@ class ReimsManager(Gtk.Application):
         self.refresh_button.set_sensitive(False)
         self.start_button.set_sensitive(False)
         self.stop_button.set_sensitive(False)
+        self.delete_button.set_sensitive(False)
         self.set_settings_sensitive(False)
         verb = "Starting" if action == "start" else "Stopping"
         self.background(
@@ -669,8 +1111,13 @@ class ReimsManager(Gtk.Application):
             self.usb_scan_button.set_sensitive(True)
             self.usb_store.clear()
             if error:
-                self.usb_store.append([error, "", "", "", "", False])
+                self.usb_store.append([error, "", "", "", "", False, False, ""])
                 return
+            rows, capacity = rows
+            self.usb_capacity_label.set_text(
+                f"Physical device slots: {capacity['used']} / {capacity['limit']} · "
+                "virtual keyboard and mouse excluded"
+            )
             for device in rows:
                 description = device["description"].lower()
                 if device["vendor"] == "1d6b" or "keyboard" in description or "mouse" in description:
@@ -679,6 +1126,7 @@ class ReimsManager(Gtk.Application):
                     "Connected to VM" if device.get("attached_to_running_vm") and device.get("available_on_host", True)
                     else "In use by VM" if device.get("attached_to_running_vm")
                     else "Returned to Linux" if device.get("attached")
+                    else "Already connected" if device.get("already_represented")
                     else "In use by another app" if not device.get("available_on_host", True)
                     else "Available in Linux"
                 )
@@ -690,9 +1138,12 @@ class ReimsManager(Gtk.Application):
                     state,
                     device["id"],
                     bool(device.get("attached")),
+                    bool(device.get("already_represented")),
+                    (f"Port {device['host_port']} · " if device.get("host_port") else "")
+                    + f"USB {int(device['bus']):03d}:{int(device['address']):03d}",
                 ])
 
-        self.background(lambda: backend.list_usb_devices(name), done)
+        self.background(lambda: (backend.list_usb_devices(name), backend.usb_capacity(name)), done)
 
     def on_usb_selection(self, selection):
         model, itr = selection.get_selected()
@@ -700,7 +1151,7 @@ class ReimsManager(Gtk.Application):
             self.usb_action_button.set_sensitive(False)
             return
         running = any(row["name"] == self.selected_vm() and row["state"] == "running" for row in self.vm_rows)
-        available = bool(itr) and (model[itr][5] or running)
+        available = bool(itr) and not model[itr][6] and (model[itr][5] or running)
         self.usb_action_button.set_sensitive(available and not self.usb_action_in_progress)
         self.usb_device_hint.set_text(model[itr][2] if itr and model[itr][2] else
             "For iPhone or iPad: unlock it before connecting. If macOS asks, tap Trust and enter the passcode.")

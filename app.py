@@ -35,10 +35,12 @@ USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.2-4"
+APP_VERSION = "1.0.2-6"
 APP_PRERELEASE = True
+APP_PACKAGE_FORMAT = "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/phuf2012/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
+USB_PASSTHROUGH_LIMIT = 4
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 USB_DEVICE_ID_RE = re.compile(r"usb-\d{3}-\d{3}")
 LSUSB_RE = re.compile(
@@ -48,6 +50,7 @@ SHARE_NET_ID = "reims_manager_share_net"
 SHARE_DEVICE_ID = "reims_manager_share_nic"
 SHARE_URL = "smb://10.0.3.4/qemu"
 USB_ACTION_LOCK = threading.Lock()
+VM_CREATE_LOCK = threading.Lock()
 
 
 class ManagerError(Exception):
@@ -141,11 +144,13 @@ def check_for_updates() -> dict:
     assets = latest.get("assets", [])
     if not isinstance(assets, list):
         assets = []
-    deb_asset = next(
-        (asset for asset in assets if isinstance(asset, dict) and str(asset.get("name", "")).lower().endswith(".deb")),
+    asset_suffix = {"deb": ".deb", "rpm": ".rpm", "appimage": ".appimage"}.get(APP_PACKAGE_FORMAT)
+    package_asset = next(
+        (asset for asset in assets if asset_suffix and isinstance(asset, dict)
+         and str(asset.get("name", "")).lower().endswith(asset_suffix)),
         None,
     )
-    download_url = deb_asset.get("browser_download_url") if deb_asset else None
+    download_url = package_asset.get("browser_download_url") if package_asset else None
     release_url = latest.get("html_url")
     if not isinstance(release_url, str) or not release_url.startswith("https://github.com/phuf2012/Reims-Manager/releases/"):
         release_url = "https://github.com/phuf2012/Reims-Manager/releases"
@@ -159,6 +164,8 @@ def check_for_updates() -> dict:
         "current_version": APP_VERSION,
         "latest_version": str(latest.get("tag_name", "Unknown")),
         "release_name": str(latest.get("name") or latest.get("tag_name") or "Reims Manager update"),
+        "package_format": APP_PACKAGE_FORMAT,
+        "package_name": package_asset.get("name") if package_asset else None,
         "update_available": latest_key > (current_key or ((), 0, 0)),
         "release_url": release_url,
         "download_url": download_url,
@@ -228,6 +235,118 @@ def list_vms() -> list[dict]:
             }
         )
     return result
+
+
+def host_resources() -> dict:
+    """Return safe defaults and host capacity for the VM creation form."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        total_memory = max(1, int(page_size * pages / (1024 ** 3)))
+    except (OSError, ValueError, AttributeError):
+        total_memory = 16
+    cpu_count = max(1, os.cpu_count() or 4)
+    max_memory = min(16, max(4, total_memory - 4))
+    data_home = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local" / "share")))
+    vm_root = data_home / "reims-ctl" / "vms"
+    disk_path = vm_root
+    while not disk_path.exists() and disk_path != disk_path.parent:
+        disk_path = disk_path.parent
+    try:
+        free_disk = int(shutil.disk_usage(disk_path).free / (1024 ** 3))
+    except OSError:
+        free_disk = 0
+    return {
+        "cpus": cpu_count,
+        "memory_gb": total_memory,
+        "max_vm_memory_gb": max_memory,
+        "free_disk_gb": free_disk,
+        "vm_directory": str(vm_root),
+    }
+
+
+def create_vm(payload: dict) -> str:
+    """Create a Reims VM using only supported reims-ctl create options."""
+    if not isinstance(payload, dict):
+        raise ManagerError("Invalid VM setup details.")
+    name = valid_name(str(payload.get("name", "")))
+    macos = str(payload.get("macos", "26"))
+    supported_macos = {"11", "12", "13", "14", "15", "26"}
+    if macos not in supported_macos:
+        raise ManagerError("Choose a supported macOS version from 11 through 15, or macOS 26.")
+    try:
+        cpus = int(payload.get("cpus", 4))
+        memory = int(payload.get("memory", 8))
+        disk_size = int(payload.get("disk_size", 128))
+        displays = int(payload.get("displays", 1))
+    except (TypeError, ValueError) as exc:
+        raise ManagerError("CPU, memory, display, and disk values must be numbers.") from exc
+    resources = host_resources()
+    if cpus < 1 or cpus > resources["cpus"]:
+        raise ManagerError(f"Choose between 1 and {resources['cpus']} CPU cores.")
+    if memory not in (4, 8, 12, 16) or memory > resources["max_vm_memory_gb"]:
+        raise ManagerError(
+            f"Choose 4, 8, 12, or 16 GB of RAM, up to {resources['max_vm_memory_gb']} GB for this host."
+        )
+    if disk_size not in (64, 128, 256, 512):
+        raise ManagerError("Choose a virtual disk size of 64, 128, 256, or 512 GB.")
+    graphics = str(payload.get("graphics", "reims-vgpu"))
+    if graphics not in ("reims-vgpu", "vmware-svga"):
+        raise ManagerError("Choose Reims vGPU or VMware SVGA graphics.")
+    if displays not in (1, 2, 3, 4) or (graphics == "vmware-svga" and displays != 1):
+        raise ManagerError("Choose 1–4 displays for Reims vGPU, or one display for VMware SVGA.")
+    resolution = str(payload.get("resolution", "host"))
+    if resolution not in ("host", "1920x1080", "1600x900", "1280x800", "1280x720"):
+        raise ManagerError("Choose a supported display size.")
+    refresh = str(payload.get("refresh", "auto"))
+    if refresh not in ("auto", "60", "120"):
+        raise ManagerError("Choose automatic refresh, 60 Hz, or 120 Hz.")
+    gpu = str(payload.get("gpu", "auto"))
+    if gpu != "auto":
+        available_gpus = {item["number"] for item in gpu_list()}
+        if gpu not in available_gpus:
+            raise ManagerError("That host GPU is no longer available. Refresh the GPU list and choose again.")
+    for key in ("borderless", "audio", "network", "logs", "start_after"):
+        if key in payload and not isinstance(payload[key], bool):
+            raise ManagerError(f"{key.replace('_', ' ').title()} must be enabled or disabled.")
+    if resources["free_disk_gb"] < 8:
+        raise ManagerError("At least 8 GB of free host storage is needed for macOS recovery and VM files.")
+
+    args = [
+        "create", "--name", name,
+        "--macos", macos,
+        "--cpus", str(cpus),
+        "--memory", f"{memory}G",
+        "--disk-size", f"{disk_size}G",
+        "--graphics", graphics,
+        "--displays", str(displays),
+        "--resolution", resolution,
+        "--refresh-rate", refresh,
+        "--borderless", "true" if payload.get("borderless", True) else "false",
+        "--audio", "true" if payload.get("audio", True) else "false",
+        "--network", "true" if payload.get("network", True) else "false",
+        "--logs", "true" if payload.get("logs", False) else "false",
+        "--gpu", gpu if graphics == "reims-vgpu" else "auto",
+    ]
+    if payload.get("start_after", False):
+        args.append("--start")
+
+    with VM_CREATE_LOCK:
+        existing = {vm["name"].casefold() for vm in list_vms()}
+        if name.casefold() in existing:
+            raise ManagerError(f"A VM named '{name}' already exists. Choose another name.")
+        output = run_reims(*args, timeout=3600)
+    return output or f"Created '{name}'. The macOS installer may need internet during Setup Assistant."
+
+
+def delete_vm(name: str) -> str:
+    name = valid_name(name)
+    vm = get_vm(name)
+    if vm["state"] not in ("stopped", "broken") or vm.get("pid") is not None:
+        raise ManagerError("Shut down the VM before deleting it.")
+    run_reims("delete", name, "--yes", timeout=120)
+    release_vm_usb_state(name)
+    return f"Deleted '{name}' and its VM files."
 
 
 def get_vm(name: str) -> dict:
@@ -506,6 +625,10 @@ def list_usb_devices(name: str) -> list[dict]:
             "vendor": vendor.lower(),
             "product": product.lower(),
             "description": description.strip() or "USB device",
+            "host_port": usb_host_port({
+                "bus": int(bus), "address": int(address),
+                "vendor": vendor.lower(), "product": product.lower(),
+            }),
             "attached": bool(attached),
             "attached_to_running_vm": bool(attached and vm["state"] == "running"),
         }
@@ -549,7 +672,31 @@ def list_usb_devices(name: str) -> list[dict]:
         else:
             device["device_type"] = "USB device"
             device["connection_hint"] = ""
+    attached_apple_ports = {
+        saved.get("host_port")
+        for saved in state.values()
+        if saved.get("vendor") == "05ac" and saved.get("host_port") and saved.get("qemu_id")
+    }
+    for device in devices_by_id.values():
+        if (device.get("vendor") == "05ac" and not device.get("attached")
+                and device.get("host_port") in attached_apple_ports):
+            device["already_represented"] = True
+            device["available_on_host"] = False
+            device["connection_hint"] = (
+                "This Apple device reappeared on the same physical USB port. It is already "
+                "connected; do not connect this second entry."
+            )
     return list(devices_by_id.values())
+
+
+def usb_capacity(name: str) -> dict:
+    """Count manager-owned physical devices; QEMU's virtual inputs are not recorded here."""
+    attached = read_usb_state().get(valid_name(name), {})
+    used = sum(
+        1 for device in attached.values()
+        if device.get("qemu_id") and not device.get("virtual_input")
+    )
+    return {"used": used, "limit": USB_PASSTHROUGH_LIMIT, "virtual_inputs_counted": False}
 
 
 class QMP:
@@ -720,6 +867,18 @@ def usb_sysfs_node(device: dict) -> Path | None:
     return None
 
 
+def usb_host_port(device: dict) -> str | None:
+    """Return the physical USB port path, which can survive a USB address change."""
+    node = usb_sysfs_node(device)
+    if node is None:
+        return None
+    try:
+        port = (node / "devpath").read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    return port or None
+
+
 def usb_storage_mounts(device: dict) -> list[tuple[str, str]]:
     """Find mounted volumes belonging to this USB disk without changing host state."""
     usb_root = usb_sysfs_node(device)
@@ -881,8 +1040,16 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
             device = devices.get(device_id)
             if device is None:
                 raise ManagerError("That USB device is no longer connected to the host.")
+            if device.get("already_represented"):
+                raise ManagerError(device.get("connection_hint") or "This USB device is already connected to the VM.")
             if device_id in attached:
                 raise ManagerError("That device is already attached to this VM.")
+            capacity = usb_capacity(name)
+            if capacity["used"] >= capacity["limit"]:
+                raise ManagerError(
+                    f"All {capacity['limit']} physical USB passthrough slots are in use. "
+                    "Return a device to Linux first. The VM's virtual keyboard and mouse do not count."
+                )
             hotplug_bus = usb_hotplug_bus(qmp_hmp(qmp, "info qtree"))
             usb_node = usb_node_path(device)
             if not usb_node.exists() or not usb_node_matches(device):
@@ -915,9 +1082,18 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                 "driver": "usb-host",
                 "id": qemu_id,
                 "bus": hotplug_bus,
-                "hostbus": device["bus"],
-                "hostaddr": device["address"],
             }
+            if device["vendor"] == "05ac" and device.get("host_port"):
+                # iOS can re-enumerate at a new bus address on the same physical
+                # port. Match that port and identity instead of a stale address.
+                qemu_device.update({
+                    "hostbus": device["bus"],
+                    "hostport": device["host_port"],
+                    "vendorid": int(device["vendor"], 16),
+                })
+            else:
+                qemu_device["hostbus"] = device["bus"]
+                qemu_device["hostaddr"] = device["address"]
             # iOS devices can be reset into their deactivated USB configuration
             # by the guest. Keep the default reset behavior for other USB devices.
             if device["vendor"] == "05ac":
@@ -947,7 +1123,7 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                     state_for_vm = read_usb_state().get(name, {})
                     restore_usbmuxd_if_needed(name, state_for_vm)
                 raise ManagerError(detail) from exc
-            attached[device_id] = {**device, "qemu_id": qemu_id}
+            attached[device_id] = {**device, "qemu_id": qemu_id, "virtual_input": False}
             write_usb_state(state)
             released = [*storage_mounts, *host_mounts]
             suffix = f" Linux released {', '.join(released)}." if released else ""
@@ -984,8 +1160,8 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
 def apply_settings(name: str, payload: dict) -> str:
     name = valid_name(name)
     vm = get_vm(name)
-    if vm["state"] == "running":
-        raise ManagerError("Stop the VM before changing its saved settings.")
+    if vm["state"] != "stopped":
+        raise ManagerError("The VM must be stopped and healthy before changing its saved settings.")
     try:
         cpus = int(payload.get("cpus", 4))
         memory = int(payload.get("memory", 16))
@@ -1007,11 +1183,7 @@ def apply_settings(name: str, payload: dict) -> str:
     if not re.fullmatch(r"(?:auto|[1-9][0-9]*|[A-Za-z0-9 _().:-]+|/[^\s]+\.json)", gpu):
         raise ManagerError("Invalid GPU selection.")
     borderless = bool(payload.get("borderless", True))
-    hidpi = bool(payload.get("hidpi", False))
     audio = bool(payload.get("audio", True))
-    video_acceleration = payload.get("video_acceleration")
-    if video_acceleration is not None and not isinstance(video_acceleration, bool):
-        raise ManagerError("Video acceleration must be enabled or disabled.")
     network = bool(payload.get("network", True))
     logs = bool(payload.get("logs", False))
     graphics = payload.get("graphics", "reims-vgpu")
@@ -1024,16 +1196,13 @@ def apply_settings(name: str, payload: dict) -> str:
         "--graphics", graphics,
         "--resolution", resolution,
         "--borderless", "true" if borderless else "false",
-        "--hidpi", "true" if hidpi else "false",
         "--audio", "true" if audio else "false",
         "--network", "true" if network else "false",
         "--logs", "true" if logs else "false",
         "--gpu", gpu,
     ]
     if refresh is not None:
-        args.extend(["--refresh", "0" if refresh == "host" else refresh])
-    if video_acceleration is not None:
-        args.extend(["--video-acceleration", "true" if video_acceleration else "false"])
+        args.extend(["--refresh-rate", "auto" if refresh == "host" else refresh])
     return run_reims(*args)
 
 
@@ -1156,7 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if parsed.path == "/api/state":
-                self._send(200, {"vms": list_vms(), "gpus": gpu_list()})
+                self._send(200, {"vms": list_vms(), "gpus": gpu_list(), "resources": host_resources()})
             elif parsed.path == "/api/updates/settings":
                 self._send(200, update_settings_status())
             elif parsed.path == "/api/updates/check":
@@ -1164,7 +1333,8 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/shared-folder":
                 self._send(200, shared_folder_status(query.get("name", [""])[0]))
             elif parsed.path == "/api/usb":
-                self._send(200, {"devices": list_usb_devices(query.get("name", [""])[0])})
+                name = query.get("name", [""])[0]
+                self._send(200, {"devices": list_usb_devices(name), "capacity": usb_capacity(name)})
             elif parsed.path == "/api/usb/diagnostics":
                 self._send(200, usb_diagnostics(query.get("name", [""])[0]))
             elif parsed.path == "/api/logs":
@@ -1184,7 +1354,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._check_origin()
             body = self._json_body()
-            if route == "/api/vm/action":
+            if route == "/api/vm/create":
+                message = create_vm(body)
+                self._send(200, {"message": message or "VM created."})
+            elif route == "/api/vm/delete":
+                message = delete_vm(body.get("name", ""))
+                self._send(200, {"message": message})
+            elif route == "/api/vm/action":
                 message = do_action(body.get("name", ""), body.get("action", ""))
                 self._send(200, {"message": message or "Done."})
             elif route == "/api/vm/settings":
