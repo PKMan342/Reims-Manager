@@ -377,9 +377,9 @@
       document.getElementById('delete-btn').disabled = actionBusy || !(['stopped','broken'].includes(vm.state) && vm.pid === null);
       for (const field of document.querySelectorAll('#settings-form select, #settings-form input, #settings-form button, #shared-folder-form input, #shared-folder-form button')) field.disabled = actionBusy || vm.state !== 'stopped';
       const sharePath = document.getElementById('shared-folder-path');
-      sharePath.disabled = actionBusy || vm.state === 'running';
-      document.getElementById('shared-folder-form').querySelector('button[type="submit"]').disabled = actionBusy || vm.state === 'running';
-      document.getElementById('shared-folder-remove').disabled = actionBusy || vm.state === 'running';
+      sharePath.disabled = actionBusy || vm.state !== 'stopped';
+      document.getElementById('shared-folder-form').querySelector('button[type="submit"]').disabled = actionBusy || vm.state !== 'stopped';
+      document.getElementById('shared-folder-remove').disabled = actionBusy || vm.state !== 'stopped';
       const hardware = document.getElementById('hardware-list'); hardware.replaceChildren();
       for (const [key, title] of [['gpu','GPU'],['video','Graphics'],['audio','Audio'],['network','Network'],['disk','Disk']]) {
         const dt = document.createElement('dt'); dt.textContent = title;
@@ -451,7 +451,7 @@
       const vm=latest.find(item=>item.name===selected);
       if(!vm||!(['stopped','broken'].includes(vm.state)&&vm.pid===null)){toast('Only stopped or broken VMs can be deleted.',true);return;}
       deleteTarget=vm.name;const input=document.getElementById('delete-name');input.value='';
-      document.getElementById('delete-target').textContent=vm.name;
+      document.getElementById('delete-warning').textContent=`This permanently removes “${vm.name}” and its Reims VM folder, including its virtual disks. This cannot be undone.`;
       document.getElementById('delete-confirm').disabled=true;
       document.getElementById('delete-modal').hidden=false;input.focus();
     };
@@ -614,7 +614,7 @@
       } catch (error) { status.textContent = error.message; toast(error.message, true); }
       finally {
         const vm = latest.find(item => item.name === selected);
-        const disabled = actionBusy || !vm || vm.state === 'running';
+        const disabled = actionBusy || !vm || vm.state !== 'stopped';
         pathField.disabled = saveButton.disabled = removeButton.disabled = disabled;
       }
     }
