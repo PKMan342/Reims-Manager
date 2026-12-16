@@ -49,6 +49,18 @@ The **Updates** section has a **Check for Updates** action and an opt-in automat
 
 This is a focused app, not a Virt Manager replacement. Reims does not use libvirt, and Reims Manager does not provide libvirt networks, snapshots, storage pools, XML editing, or SPICE redirection. Reims vGPU must be installed separately. Windows support is not available yet; this app and the current Reims host integration target Linux.
 
+## macOS 27 on x86-64 Linux
+
+macOS 27 can run as an ARM64 guest on an x86-64 Linux host, but QEMU must emulate the guest CPU with TCG. Reims vGPU can still provide accelerated graphics when the host has a supported Vulkan GPU, but CPU-bound work will be much slower than an x86-64 macOS guest using KVM. This is an experimental path and is not a good choice when smooth overall performance is the priority.
+
+The current Manager UI manages VMs created by Reims; VM creation is still done with `reims-ctl`. For example:
+
+```sh
+reims-ctl create macOS-27 --ipsw latest --cpus 4 --memory 16G --disk-size 128G
+```
+
+`--ipsw latest` downloads Apple's current ARM restore image (about 25 GB) and creates a virtual disk with the requested maximum size. On x86-64 Linux, the guest CPU remains emulated even if Reims vGPU uses the host GPU. See the [Reims vGPU ARM guest guide](https://reims-vgpu.com/docs/apple-silicon/) for the restore and first-boot steps.
+
 ## First use
 
 1. Install Reims vGPU by following its [upstream instructions](https://github.com/steelbrain/reims-vgpu).
