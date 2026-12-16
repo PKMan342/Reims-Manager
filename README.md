@@ -69,7 +69,7 @@ Settings apply on the VM's next start, and **Start** preserves them instead of s
 
 The **Shared folder** section can expose one Linux folder to macOS with QEMU's private SMB network. The guest can read and write the selected folder while the VM runs. It requires Samba's `smbd` on the host (`sudo apt install samba`); Reims Manager does not install or enable Samba. Without `smbd`, the app shows that requirement and will not save an unusable share. In macOS Finder, use **Go → Connect to Server** and enter `smb://10.0.3.4/qemu`. The share uses a private VM network and is not available from your local network.
 
-The **Updates** section has a **Check for Updates** action and an opt-in automatic check setting. Enabling it checks immediately, then at app launch no more than once per day. It links to the newer matching package asset; Reims Manager never installs an update without your action. Update checks contact the public GitHub Releases API for `phuf2012/Reims-Manager` over HTTPS. Appearing in Linux distribution update managers requires signed package repositories for each supported package ecosystem; this GitHub-release workflow does not configure them.
+The **Updates** section has a **Check for Updates** action and an opt-in automatic check setting. Enabling it checks immediately, then at app launch no more than once per day. It links to the newer matching package asset; Reims Manager never installs an update without your action. Update checks contact the public GitHub Releases API for `PKMan342/Reims-Manager` over HTTPS. Appearing in Linux distribution update managers requires signed package repositories for each supported package ecosystem; this GitHub-release workflow does not configure them.
 
 ### Beta and future ideas
 
