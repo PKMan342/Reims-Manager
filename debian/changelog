@@ -1,5 +1,8 @@
 reims-manager (1.0.2-6) unstable; urgency=medium
 
+  * Align VM settings saves with the current reims-ctl flags, including
+    --refresh-rate auto; remove unsupported HiDPI and separate video
+    acceleration controls.
   * Replace the tab strip with a custom themed sidebar layout and clarify VM
     status and overview presentation.
   * Keep labels, links, and USB table text legible across host GTK themes.
@@ -9,7 +12,7 @@ reims-manager (1.0.2-6) unstable; urgency=medium
     in both interfaces to make same-port Apple re-enumeration and troubleshooting
     clearer.
 
- -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Mon, 14 Dec 2026 12:00:00 -0600
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
 
 reims-manager (1.0.2-5) unstable; urgency=medium
 
