@@ -2,6 +2,18 @@
 
 Reims Manager is a native GTK desktop app for managing virtual machines created by [Reims vGPU](https://github.com/steelbrain/reims-vgpu). It currently targets Linux desktop systems such as Ubuntu and other Linux distros (ones that support `.deb`).
 
+## Reims Manager 1.0.2 — Stable
+
+This stable release consolidates the 1.0.2 pre-release improvements and fixes VM settings saves to match the current Reims CLI.
+
+- Custom dark GTK interface with improved contrast and a settings form that works on shorter windows.
+- VM controls for CPU, RAM, graphics backend, GPU, display, refresh rate, audio, network, and logs.
+- USB passthrough with safer unmounting, clearer device status, and up to four physical devices per VM.
+- Shared folders, update checks, and clearer action feedback.
+- Settings use only options supported by current `reims-ctl`; refresh rate uses `--refresh-rate auto`.
+
+Reims vGPU must be installed separately. Apple Watch pairing, macOS 27 VM creation, and distribution update-manager feeds are not included.
+
 ## Reims Manager 1.0.2 RC 1 — Pre-Release
 
 - Replace the native tab strip with a custom Reims Manager sidebar and dark application shell, with more legible disabled actions and clearer VM status.
