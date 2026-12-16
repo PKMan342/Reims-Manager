@@ -1,3 +1,14 @@
+reims-manager (1.0.2-7) unstable; urgency=medium
+
+  * Release the 1.0.2 feature set as stable with the settings command matched
+    to current reims-ctl options.
+  * Use --refresh-rate auto for the host refresh-rate choice and remove the
+    unsupported HiDPI and separate video-acceleration toggles.
+  * Keep the custom dark UI, USB passthrough safeguards, and shared-folder
+    controls in the stable package.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
+
 reims-manager (1.0.2-6) unstable; urgency=medium
 
   * Align VM settings saves with the current reims-ctl flags, including
