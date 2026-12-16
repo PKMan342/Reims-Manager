@@ -38,7 +38,7 @@ REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
 APP_VERSION = "1.0.2"
 APP_PRERELEASE = False
 APP_PACKAGE_FORMAT = "deb"
-GITHUB_RELEASES_URL = "https://api.github.com/repos/phuf2012/Reims-Manager/releases?per_page=100"
+GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
 USB_PASSTHROUGH_LIMIT = 4
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -151,9 +151,9 @@ def check_for_updates() -> dict:
     )
     download_url = package_asset.get("browser_download_url") if package_asset else None
     release_url = latest.get("html_url")
-    if not isinstance(release_url, str) or not release_url.startswith("https://github.com/phuf2012/Reims-Manager/releases/"):
-        release_url = "https://github.com/phuf2012/Reims-Manager/releases"
-    if not isinstance(download_url, str) or not download_url.startswith("https://github.com/phuf2012/Reims-Manager/releases/download/"):
+    if not isinstance(release_url, str) or not release_url.startswith("https://github.com/PKMan342/Reims-Manager/releases/"):
+        release_url = "https://github.com/PKMan342/Reims-Manager/releases"
+    if not isinstance(download_url, str) or not download_url.startswith("https://github.com/PKMan342/Reims-Manager/releases/download/"):
         download_url = None
 
     settings = load_update_settings()
