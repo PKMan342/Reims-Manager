@@ -1070,11 +1070,7 @@ def apply_settings(name: str, payload: dict) -> str:
     if not re.fullmatch(r"(?:auto|[1-9][0-9]*|[A-Za-z0-9 _().:-]+|/[^\s]+\.json)", gpu):
         raise ManagerError("Invalid GPU selection.")
     borderless = bool(payload.get("borderless", True))
-    hidpi = bool(payload.get("hidpi", False))
     audio = bool(payload.get("audio", True))
-    video_acceleration = payload.get("video_acceleration")
-    if video_acceleration is not None and not isinstance(video_acceleration, bool):
-        raise ManagerError("Video acceleration must be enabled or disabled.")
     network = bool(payload.get("network", True))
     logs = bool(payload.get("logs", False))
     graphics = payload.get("graphics", "reims-vgpu")
@@ -1087,16 +1083,13 @@ def apply_settings(name: str, payload: dict) -> str:
         "--graphics", graphics,
         "--resolution", resolution,
         "--borderless", "true" if borderless else "false",
-        "--hidpi", "true" if hidpi else "false",
         "--audio", "true" if audio else "false",
         "--network", "true" if network else "false",
         "--logs", "true" if logs else "false",
         "--gpu", gpu,
     ]
     if refresh is not None:
-        args.extend(["--refresh", "0" if refresh == "host" else refresh])
-    if video_acceleration is not None:
-        args.extend(["--video-acceleration", "true" if video_acceleration else "false"])
+        args.extend(["--refresh-rate", "auto" if refresh == "host" else refresh])
     return run_reims(*args)
 
 
