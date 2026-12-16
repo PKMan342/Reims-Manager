@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 14863)
+Total output lines: 1411
+
 #!/usr/bin/env python3
 """A small local desktop-style manager for Reims vGPU VMs.
 
@@ -38,7 +41,7 @@ REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
 APP_VERSION = "1.0.2-6"
 APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "deb"
-GITHUB_RELEASES_URL = "https://api.github.com/repos/phuf2012/Reims-Manager/releases?per_page=100"
+GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
 USB_PASSTHROUGH_LIMIT = 4
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -152,9 +155,9 @@ def check_for_updates() -> dict:
     )
     download_url = package_asset.get("browser_download_url") if package_asset else None
     release_url = latest.get("html_url")
-    if not isinstance(release_url, str) or not release_url.startswith("https://github.com/phuf2012/Reims-Manager/releases/"):
-        release_url = "https://github.com/phuf2012/Reims-Manager/releases"
-    if not isinstance(download_url, str) or not download_url.startswith("https://github.com/phuf2012/Reims-Manager/releases/download/"):
+    if not isinstance(release_url, str) or not release_url.startswith("https://github.com/PKMan342/Reims-Manager/releases/"):
+        release_url = "https://github.com/PKMan342/Reims-Manager/releases"
+    if not isinstance(download_url, str) or not download_url.startswith("https://github.com/PKMan342/Reims-Manager/releases/download/"):
         download_url = None
 
     settings = load_update_settings()
@@ -691,98 +694,7 @@ def list_usb_devices(name: str) -> list[dict]:
 
 def usb_capacity(name: str) -> dict:
     """Count manager-owned physical devices; QEMU's virtual inputs are not recorded here."""
-    attached = read_usb_state().get(valid_name(name), {})
-    used = sum(
-        1 for device in attached.values()
-        if device.get("qemu_id") and not device.get("virtual_input")
-    )
-    return {"used": used, "limit": USB_PASSTHROUGH_LIMIT, "virtual_inputs_counted": False}
-
-
-class QMP:
-    def __init__(self, socket_path: str):
-        self.socket_path = socket_path
-        self.sock: socket.socket | None = None
-        self.stream = None
-        self.sequence = 0
-
-    def __enter__(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(5)
-        try:
-            self.sock.connect(self.socket_path)
-            self.stream = self.sock.makefile("rwb", buffering=0)
-            self._read_message()  # QMP greeting
-            self.call("qmp_capabilities")
-            return self
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            self.__exit__(None, None, None)
-            raise ManagerError(f"Could not connect to the running VM's QMP socket: {exc}") from exc
-
-    def __exit__(self, *_):
-        if self.stream:
-            self.stream.close()
-        if self.sock:
-            self.sock.close()
-
-    def _read_message(self) -> dict:
-        assert self.stream is not None
-        line = self.stream.readline()
-        if not line:
-            raise ManagerError("QEMU closed the monitor connection.")
-        return json.loads(line.decode("utf-8"))
-
-    def call(self, command: str, arguments: dict | None = None):
-        assert self.stream is not None
-        self.sequence += 1
-        request = {"execute": command, "id": self.sequence}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.stream.write((json.dumps(request) + "\r\n").encode("utf-8"))
-        while True:
-            response = self._read_message()
-            if response.get("id") != self.sequence:
-                continue  # Ignore asynchronous QMP events.
-            if "error" in response:
-                description = response["error"].get("desc", "QEMU rejected the request")
-                raise ManagerError(description)
-            return response.get("return", {})
-
-
-def qmp_hmp(qmp: QMP, command: str) -> str:
-    """Run a read-only HMP inspection command through QMP."""
-    result = qmp.call("human-monitor-command", {"command-line": command})
-    return result if isinstance(result, str) else str(result)
-
-
-def usb_diagnostics(name: str) -> dict:
-    vm = get_vm(name)
-    if vm["state"] != "running":
-        raise ManagerError("Start the VM before checking its USB bus.")
-    state = read_usb_state().get(name, {})
-    with QMP(str(qmp_path(vm))) as qmp:
-        guest_usb = qmp_hmp(qmp, "info usb")
-        tree = qmp_hmp(qmp, "info qtree")
-    active = []
-    for device in state.values():
-        qemu_id = device.get("qemu_id")
-        if not qemu_id:
-            continue
-        matches = [
-            index for index, line in enumerate(tree.splitlines())
-            if qemu_id in line
-        ]
-        if matches:
-            lines = tree.splitlines()
-            for index in matches:
-                active.extend(lines[max(0, index - 1): min(len(lines), index + 12)])
-        else:
-            active.append(f"{qemu_id}: not present in QEMU's device tree")
-    return {
-        "guest_usb": guest_usb.strip() or "QEMU reports no guest USB devices.",
-        "hotplug_bus": next(
-            (bus for bus in ("hostpass.0", "xhci.0", "usb-bus.0")
-             if re.search(rf"(?m)^\s*bus:\s*{re.escape(bus)}\s*$", tree)),
+    attached = read_usb_state().get(valid_name(name),…863 tokens truncated…search(rf"(?m)^\s*bus:\s*{re.escape(bus)}\s*$", tree)),
             None,
         ),
         "passthrough_devices": "\n".join(dict.fromkeys(active)) or "No USB passthrough devices are recorded.",
