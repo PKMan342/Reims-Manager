@@ -8,6 +8,7 @@ Reims Manager is a native GTK desktop app for managing virtual machines created 
 - Make VM settings scroll on smaller screens so the full form and Save button remain reachable.
 - Improve the VM overview with a clearer summary panel and selected VM state in the title bar.
 - Make the USB list show each device's physical port when available and current bus/address for troubleshooting, alongside the existing four-device limit and Apple same-port duplicate status.
+- Match settings saves to current `reims-ctl` options, use `--refresh-rate auto`, and remove HiDPI and separate video-acceleration controls that the CLI does not support. Choose Reims vGPU or VMware SVGA in Graphics backend instead.
 - Keep the candidate on the 1.0.2 release line. This is a release candidate for review; Apple Watch pairing and signed distro repositories remain future work.
 
 ## Reims Manager 1.0.2-5 — Pre-Release
