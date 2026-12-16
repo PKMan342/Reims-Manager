@@ -2,17 +2,18 @@
 
 Reims Manager is a native GTK desktop app for managing virtual machines created by [Reims vGPU](https://github.com/steelbrain/reims-vgpu). It currently targets Linux desktop systems such as Ubuntu and other Linux distros (ones that support `.deb`).
 
-## Reims Manager 1.0.2 — Stable
+## Reims Manager 1.0.3-1 — Pre-Release
 
-This stable release consolidates the 1.0.2 pre-release improvements and fixes VM settings saves to match the current Reims CLI.
+This pre-release adds a guided macOS VM setup flow and clearer desktop controls.
 
-- Custom dark GTK interface with improved contrast and a settings form that works on shorter windows.
-- VM controls for CPU, RAM, graphics backend, GPU, display, refresh rate, audio, network, and logs.
-- USB passthrough with safer unmounting, clearer device status, and up to four physical devices per VM.
-- Shared folders, update checks, and clearer action feedback.
-- Settings use only options supported by current `reims-ctl`; refresh rate uses `--refresh-rate auto`.
+- Create a Reims VM from simple setup questions, with advanced graphics, display, audio, network, and logging options.
+- Choose macOS 11–15 or macOS 26. macOS 27 is listed as a future update and is not selectable yet.
+- Set CPU cores, RAM, sparse virtual disk capacity, and the host Vulkan GPU. The app displays host capacity and validates settings before it calls Reims.
+- Remove stopped or broken VMs after typing the exact VM name; running VMs cannot be removed. Deleting removes the VM's Reims data directory and virtual disks.
+- Add a Zoom control that maximizes the GTK window while retaining the Linux titlebar's minimize, maximize, and close buttons.
+- Carry forward the 1.0.2 stable fixes for supported Reims CLI settings, USB passthrough safeguards, and clearer UI contrast.
 
-Reims vGPU must be installed separately. Apple Watch pairing, macOS 27 VM creation, and distribution update-manager feeds are not included.
+macOS 27 VM support, Apple Watch passthrough, and distro update feeds are not included. Reims vGPU must be installed separately.
 
 ## Reims Manager 1.0.2 RC 1 — Pre-Release
 
@@ -84,7 +85,7 @@ This is a focused app, not a Virt Manager replacement. Reims does not use libvir
 
 1. Install Reims vGPU by following its [upstream instructions](https://github.com/steelbrain/reims-vgpu).
 2. Install Reims Manager from the `.deb` attached to a GitHub release, or run it from a source checkout with `python3 native_app.py`.
-3. Create a VM with Reims if you have not already. Reims Manager operates VMs created by Reims; it does not create VMs or download macOS.
+3. Choose **Create macOS VM** to configure CPU, RAM, virtual disk capacity, macOS version, and graphics. Reims downloads Apple recovery during creation; the installer needs network access to download macOS components.
 4. Open Reims Manager, select a VM, and choose **Start**. For USB passthrough, open **USB devices**, select a listed device, and choose **Connect to VM**. Choose **Return to Linux** when finished.
 
 The Debian package declares GTK 3, Python GTK bindings, `usbutils`, `acl`, `udisks2`, and PolicyKit dependencies. Samba is a suggested optional package for shared folders. The package does not install Reims or create persistent host USB rules.
