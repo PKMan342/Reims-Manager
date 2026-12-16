@@ -35,8 +35,8 @@ USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.2"
-APP_PRERELEASE = False
+APP_VERSION = "1.0.3-1"
+APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/phuf2012/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
@@ -50,6 +50,7 @@ SHARE_NET_ID = "reims_manager_share_net"
 SHARE_DEVICE_ID = "reims_manager_share_nic"
 SHARE_URL = "smb://10.0.3.4/qemu"
 USB_ACTION_LOCK = threading.Lock()
+VM_CREATE_LOCK = threading.Lock()
 
 
 class ManagerError(Exception):
@@ -234,6 +235,118 @@ def list_vms() -> list[dict]:
             }
         )
     return result
+
+
+def host_resources() -> dict:
+    """Return safe defaults and host capacity for the VM creation form."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        total_memory = max(1, int(page_size * pages / (1024 ** 3)))
+    except (OSError, ValueError, AttributeError):
+        total_memory = 16
+    cpu_count = max(1, os.cpu_count() or 4)
+    max_memory = min(16, max(4, total_memory - 4))
+    data_home = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local" / "share")))
+    vm_root = data_home / "reims-ctl" / "vms"
+    disk_path = vm_root
+    while not disk_path.exists() and disk_path != disk_path.parent:
+        disk_path = disk_path.parent
+    try:
+        free_disk = int(shutil.disk_usage(disk_path).free / (1024 ** 3))
+    except OSError:
+        free_disk = 0
+    return {
+        "cpus": cpu_count,
+        "memory_gb": total_memory,
+        "max_vm_memory_gb": max_memory,
+        "free_disk_gb": free_disk,
+        "vm_directory": str(vm_root),
+    }
+
+
+def create_vm(payload: dict) -> str:
+    """Create a Reims VM using only supported reims-ctl create options."""
+    if not isinstance(payload, dict):
+        raise ManagerError("Invalid VM setup details.")
+    name = valid_name(str(payload.get("name", "")))
+    macos = str(payload.get("macos", "26"))
+    supported_macos = {"11", "12", "13", "14", "15", "26"}
+    if macos not in supported_macos:
+        raise ManagerError("Choose a supported macOS version from 11 through 15, or macOS 26.")
+    try:
+        cpus = int(payload.get("cpus", 4))
+        memory = int(payload.get("memory", 8))
+        disk_size = int(payload.get("disk_size", 128))
+        displays = int(payload.get("displays", 1))
+    except (TypeError, ValueError) as exc:
+        raise ManagerError("CPU, memory, display, and disk values must be numbers.") from exc
+    resources = host_resources()
+    if cpus < 1 or cpus > resources["cpus"]:
+        raise ManagerError(f"Choose between 1 and {resources['cpus']} CPU cores.")
+    if memory not in (4, 8, 12, 16) or memory > resources["max_vm_memory_gb"]:
+        raise ManagerError(
+            f"Choose 4, 8, 12, or 16 GB of RAM, up to {resources['max_vm_memory_gb']} GB for this host."
+        )
+    if disk_size not in (64, 128, 256, 512):
+        raise ManagerError("Choose a virtual disk size of 64, 128, 256, or 512 GB.")
+    graphics = str(payload.get("graphics", "reims-vgpu"))
+    if graphics not in ("reims-vgpu", "vmware-svga"):
+        raise ManagerError("Choose Reims vGPU or VMware SVGA graphics.")
+    if displays not in (1, 2, 3, 4) or (graphics == "vmware-svga" and displays != 1):
+        raise ManagerError("Choose 1–4 displays for Reims vGPU, or one display for VMware SVGA.")
+    resolution = str(payload.get("resolution", "host"))
+    if resolution not in ("host", "1920x1080", "1600x900", "1280x800", "1280x720"):
+        raise ManagerError("Choose a supported display size.")
+    refresh = str(payload.get("refresh", "auto"))
+    if refresh not in ("auto", "60", "120"):
+        raise ManagerError("Choose automatic refresh, 60 Hz, or 120 Hz.")
+    gpu = str(payload.get("gpu", "auto"))
+    if gpu != "auto":
+        available_gpus = {item["number"] for item in gpu_list()}
+        if gpu not in available_gpus:
+            raise ManagerError("That host GPU is no longer available. Refresh the GPU list and choose again.")
+    for key in ("borderless", "audio", "network", "logs", "start_after"):
+        if key in payload and not isinstance(payload[key], bool):
+            raise ManagerError(f"{key.replace('_', ' ').title()} must be enabled or disabled.")
+    if resources["free_disk_gb"] < 8:
+        raise ManagerError("At least 8 GB of free host storage is needed for macOS recovery and VM files.")
+
+    args = [
+        "create", "--name", name,
+        "--macos", macos,
+        "--cpus", str(cpus),
+        "--memory", f"{memory}G",
+        "--disk-size", f"{disk_size}G",
+        "--graphics", graphics,
+        "--displays", str(displays),
+        "--resolution", resolution,
+        "--refresh-rate", refresh,
+        "--borderless", "true" if payload.get("borderless", True) else "false",
+        "--audio", "true" if payload.get("audio", True) else "false",
+        "--network", "true" if payload.get("network", True) else "false",
+        "--logs", "true" if payload.get("logs", False) else "false",
+        "--gpu", gpu if graphics == "reims-vgpu" else "auto",
+    ]
+    if payload.get("start_after", False):
+        args.append("--start")
+
+    with VM_CREATE_LOCK:
+        existing = {vm["name"].casefold() for vm in list_vms()}
+        if name.casefold() in existing:
+            raise ManagerError(f"A VM named '{name}' already exists. Choose another name.")
+        output = run_reims(*args, timeout=3600)
+    return output or f"Created '{name}'. The macOS installer may need internet during Setup Assistant."
+
+
+def delete_vm(name: str) -> str:
+    name = valid_name(name)
+    vm = get_vm(name)
+    if vm["state"] not in ("stopped", "broken") or vm.get("pid") is not None:
+        raise ManagerError("Shut down the VM before deleting it.")
+    release_vm_usb_state(name)
+    run_reims("delete", name, "--yes", timeout=120)
+    return f"Deleted '{name}' and its VM files."
 
 
 def get_vm(name: str) -> dict:
@@ -1047,8 +1160,8 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
 def apply_settings(name: str, payload: dict) -> str:
     name = valid_name(name)
     vm = get_vm(name)
-    if vm["state"] == "running":
-        raise ManagerError("Stop the VM before changing its saved settings.")
+    if vm["state"] != "stopped":
+        raise ManagerError("The VM must be stopped and healthy before changing its saved settings.")
     try:
         cpus = int(payload.get("cpus", 4))
         memory = int(payload.get("memory", 16))
@@ -1212,7 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if parsed.path == "/api/state":
-                self._send(200, {"vms": list_vms(), "gpus": gpu_list()})
+                self._send(200, {"vms": list_vms(), "gpus": gpu_list(), "resources": host_resources()})
             elif parsed.path == "/api/updates/settings":
                 self._send(200, update_settings_status())
             elif parsed.path == "/api/updates/check":
@@ -1241,7 +1354,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._check_origin()
             body = self._json_body()
-            if route == "/api/vm/action":
+            if route == "/api/vm/create":
+                message = create_vm(body)
+                self._send(200, {"message": message or "VM created."})
+            elif route == "/api/vm/delete":
+                message = delete_vm(body.get("name", ""))
+                self._send(200, {"message": message})
+            elif route == "/api/vm/action":
                 message = do_action(body.get("name", ""), body.get("action", ""))
                 self._send(200, {"message": message or "Done."})
             elif route == "/api/vm/settings":
