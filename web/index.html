@@ -166,9 +166,7 @@
                 <label>Graphics backend
                   <select name="graphics"><option value="reims-vgpu">Reims vGPU (accelerated)</option><option value="vmware-svga">VMware SVGA (compatibility, no acceleration)</option></select>
                 </label>
-                <label class="check"><input type="checkbox" name="video_acceleration" checked> Host video acceleration</label>
                 <label class="check"><input type="checkbox" name="borderless" checked> Borderless fullscreen</label>
-                <label class="check"><input type="checkbox" name="hidpi"> HiDPI (higher render load)</label>
                 <label class="check"><input type="checkbox" name="audio" checked> VM audio</label>
                 <label class="check"><input type="checkbox" name="network" checked> VM network</label>
                 <label class="check"><input type="checkbox" name="logs"> Keep QEMU logs</label>
@@ -280,8 +278,6 @@
       const refreshValue = refresh ? refresh[1] : 'host';
       form.elements.refresh.value = [...form.elements.refresh.options].some(o => o.value === refreshValue) ? refreshValue : 'host';
       form.elements.borderless.checked = display.includes('borderless') || resolution === 'host';
-      form.elements.hidpi.checked = display.includes('HiDPI');
-      form.elements.video_acceleration.checked = detail(vm, 'video', 'on').toLowerCase().startsWith('on');
       form.elements.graphics.value = detail(vm, 'graphics', 'reims-vgpu').toLowerCase().includes('vmware-svga') ? 'vmware-svga' : 'reims-vgpu';
       form.elements.audio.checked = detail(vm, 'audio', 'on').startsWith('on');
       form.elements.network.checked = !detail(vm, 'network', 'user').startsWith('off');
@@ -537,7 +533,7 @@
       const saveButton=form.querySelector('button[type="submit"]');
       saveButton.disabled=true;
       saveButton.textContent='Saving…';
-      const payload={name:selected,cpus:form.elements.cpus.value,memory:form.elements.memory.value,resolution:form.elements.resolution.value,refresh:form.elements.refresh.value,gpu:form.elements.gpu.value,graphics:form.elements.graphics.value,borderless:form.elements.borderless.checked,hidpi:form.elements.hidpi.checked,video_acceleration:form.elements.video_acceleration.checked,audio:form.elements.audio.checked,network:form.elements.network.checked,logs:form.elements.logs.checked};
+      const payload={name:selected,cpus:form.elements.cpus.value,memory:form.elements.memory.value,resolution:form.elements.resolution.value,refresh:form.elements.refresh.value,gpu:form.elements.gpu.value,graphics:form.elements.graphics.value,borderless:form.elements.borderless.checked,audio:form.elements.audio.checked,network:form.elements.network.checked,logs:form.elements.logs.checked};
       try{const result=await request('vm/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});toast(result.message||'Settings saved.');await refreshState();}
       catch(error){toast(error.message,true);}
       finally{saveButton.textContent='Save settings';saveButton.disabled=latest.find(v=>v.name===selected)?.state==='running';}
