@@ -78,6 +78,19 @@
     .usb-note { margin: 0 0 13px; color: var(--muted); }
     pre { min-height: 120px; max-height: 420px; overflow: auto; background: #0c1016; border: 1px solid var(--stroke); border-radius: 9px; padding: 13px; color: #c7d5e8; white-space: pre-wrap; overflow-wrap: anywhere; }
     .empty { border: 1px dashed #475365; border-radius: 14px; padding: 36px; color: var(--muted); text-align: center; }
+    .create-nav { width: 100%; margin: 2px 0 14px; text-align: left; }
+    .wizard { max-width: 850px; display: grid; gap: 16px; }
+    .wizard h1 { margin-bottom: 0; }
+    .wizard .field-grid { margin-top: 14px; }
+    .wizard details { margin-top: 14px; padding: 12px; border: 1px solid var(--stroke); border-radius: 10px; background: var(--panel); }
+    .wizard summary { cursor: pointer; font-weight: 650; }
+    .os-notice { color: var(--muted); margin: 6px 0 0; font-size: 12px; }
+    .progress-note { color: var(--muted); min-height: 1.5em; }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: #0009; }
+    .modal-backdrop[hidden] { display: none; }
+    .modal { max-width: 460px; width: 100%; background: var(--panel); border: 1px solid var(--stroke); border-radius: 14px; padding: 22px; box-shadow: 0 20px 70px #000a; }
+    .modal h2 { margin-top: 0; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
     .toast { position: fixed; right: 22px; bottom: 20px; z-index: 5; max-width: 420px; padding: 13px 16px; background: #273344; border: 1px solid #55709a; box-shadow: 0 8px 28px #0008; border-radius: 10px; }
     .toast.error { border-color: #94545c; background: #3c242b; }
     .warning { color: var(--amber); }
@@ -101,10 +114,53 @@
       <div class="brand"><div class="brand-mark">R</div><div><strong>Reims Manager</strong><span>Local VM controls</span></div></div>
       <div class="section-label">Virtual machines</div>
       <div id="vm-list"></div>
+      <button id="open-create" class="create-nav primary">＋ Create macOS VM</button>
       <div class="side-note">USB devices are passed directly to macOS while attached, so Mint temporarily loses access to them. Stop or detach them to return them to the host.</div>
     </aside>
     <main>
-      <div id="empty" class="empty" hidden>No Reims VMs found. Create one with Reims first, then refresh this page.</div>
+      <div id="empty" class="empty" hidden>No Reims VMs found yet. <button id="open-create-empty" class="primary">Create macOS VM</button></div>
+      <section id="create-view" class="wizard" hidden>
+        <div class="card">
+          <button id="close-create" type="button">← Back to VMs</button>
+          <h1>Create a macOS VM</h1>
+          <p class="subtitle">Answer the basic setup questions, or open Advanced options for display and device settings. Reims downloads Apple's macOS recovery image and creates the VM in your Reims VM folder.</p>
+          <form id="create-form">
+            <div class="field-grid">
+              <label>VM name<input name="name" required maxlength="80" pattern="[A-Za-z0-9._-]+" placeholder="e.g. Sequoia"></label>
+              <label>macOS version
+                <select name="macos">
+                  <option value="26">macOS 26 · Tahoe</option><option value="15" selected>macOS 15 · Sequoia</option>
+                  <option value="14">macOS 14 · Sonoma</option><option value="13">macOS 13 · Ventura</option>
+                  <option value="12">macOS 12 · Monterey</option><option value="11">macOS 11 · Big Sur</option>
+                </select>
+                <span class="os-notice">macOS 27 — This OS will come in a future update.</span>
+              </label>
+              <label>CPU cores<select name="cpus"></select></label>
+              <label>RAM<select name="memory"></select></label>
+              <label>Storage<select name="disk_size"><option value="64">64 GB virtual disk</option><option value="128" selected>128 GB virtual disk</option><option value="256">256 GB virtual disk</option><option value="512">512 GB virtual disk</option></select></label>
+              <label>Host GPU<select name="gpu" id="create-gpu-select"><option value="auto">Auto select (recommended)</option></select></label>
+            </div>
+            <p id="host-capacity" class="hint">Checking host memory and free storage…</p>
+            <p class="hint">The virtual disk grows as macOS uses it, up to the size you choose. Keep free space on Linux so the host disk cannot fill up.</p>
+            <details>
+              <summary>Advanced options</summary>
+              <div class="field-grid" style="margin-top:14px">
+                <label>Graphics backend<select name="graphics"><option value="reims-vgpu">Reims vGPU (accelerated)</option><option value="vmware-svga">VMware SVGA (compatibility)</option></select></label>
+                <label>Resolution<select name="resolution"><option value="host">Match host screen</option><option value="1920x1080">1920 × 1080</option><option value="1600x900">1600 × 900</option><option value="1280x800">1280 × 800</option><option value="1280x720">1280 × 720</option></select></label>
+                <label>Refresh rate<select name="refresh"><option value="auto">Automatic</option><option value="60">60 Hz</option><option value="120">120 Hz</option></select></label>
+                <label>Displays<select name="displays"><option value="1">1 display</option><option value="2">2 displays</option><option value="3">3 displays</option><option value="4">4 displays</option></select></label>
+                <label class="check"><input type="checkbox" name="borderless" checked> Borderless VM windows</label>
+                <label class="check"><input type="checkbox" name="audio" checked> VM audio</label>
+                <label class="check"><input type="checkbox" name="network" checked> VM network</label>
+                <label class="check"><input type="checkbox" name="logs"> Keep diagnostic logs</label>
+                <label class="check"><input type="checkbox" name="start_after"> Start after creation</label>
+              </div>
+            </details>
+            <p id="create-progress" class="progress-note" aria-live="polite">Ready</p>
+            <button id="create-submit" class="primary" type="submit">Create macOS VM</button>
+          </form>
+        </div>
+      </section>
       <div id="content" hidden>
         <div class="topline">
           <div>
@@ -115,6 +171,7 @@
             <button id="start-btn" class="primary">Start VM</button>
             <button id="stop-btn">Shut down</button>
             <button id="force-btn" class="danger">Force off</button>
+            <button id="delete-btn" class="danger">Delete VM…</button>
             <button id="refresh-btn">Refresh</button>
             <button id="quit-btn" title="Stop the local manager">Quit app</button>
           </div>
@@ -230,6 +287,14 @@
           <div class="card"><h2>Recent VM output</h2><pre id="logs">Select a VM to load its logs.</pre><button id="logs-refresh">Refresh logs</button></div>
         </section>
       </div>
+      <div id="delete-modal" class="modal-backdrop" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+          <h2 id="delete-title">Delete this VM and its files?</h2>
+          <p id="delete-warning" class="warning"></p>
+          <label>Type the VM name to confirm<input id="delete-name" autocomplete="off"></label>
+          <div class="modal-actions"><button id="delete-cancel">Cancel</button><button id="delete-confirm" class="danger" disabled>Delete VM and files</button></div>
+        </div>
+      </div>
     </main>
   </div>
   <div id="toast" class="toast" hidden></div>
@@ -244,6 +309,10 @@
     let usbBusy = false;
     let usbPoll = null;
     let usbScanInProgress = false;
+    let hostResources = {};
+    let createViewOpen = false;
+    let createBusy = false;
+    let deleteTarget = null;
 
     function toast(message, error=false) {
       const el = document.getElementById('toast');
@@ -263,7 +332,7 @@
         const button = document.createElement('button'); button.className = 'vm-item' + (vm.name === selected ? ' selected' : '');
         const label = document.createElement('span'); label.className = 'vm-name'; label.textContent = vm.name;
         const dot = document.createElement('span'); dot.className = 'dot' + (vm.state === 'running' ? ' running' : '');
-        button.append(label, dot); button.onclick = () => { selected = vm.name; render(); refreshUsb(); refreshLogs(); refreshSharedFolder(); };
+        button.append(label, dot); button.onclick = () => { createViewOpen=false; selected = vm.name; render(); refreshUsb(); refreshLogs(); refreshSharedFolder(); };
         list.append(button);
       }
     }
@@ -289,8 +358,10 @@
     function render() {
       renderList();
       const vm = latest.find(item => item.name === selected);
-      document.getElementById('empty').hidden = latest.length > 0;
-      document.getElementById('content').hidden = !vm;
+      document.getElementById('empty').hidden = latest.length > 0 || createViewOpen;
+      document.getElementById('content').hidden = !vm || createViewOpen;
+      document.getElementById('create-view').hidden = !createViewOpen;
+      if (createViewOpen) return;
       if (!vm) return;
       document.getElementById('vm-title').textContent = vm.name;
       document.getElementById('status-text').textContent = actionBusy ? actionLabel : vm.state;
@@ -298,11 +369,13 @@
       document.getElementById('cpu-value').textContent = detail(vm, 'cpus');
       document.getElementById('memory-value').textContent = detail(vm, 'memory');
       document.getElementById('display-value').textContent = detail(vm, 'displays');
-      document.getElementById('start-btn').disabled = actionBusy || vm.state === 'running';
+      document.getElementById('start-btn').disabled = actionBusy || vm.state !== 'stopped';
       document.getElementById('start-btn').textContent = actionBusy && actionLabel.startsWith('Starting') ? 'Starting…' : 'Start VM';
       document.getElementById('stop-btn').disabled = actionBusy || vm.state !== 'running';
       document.getElementById('stop-btn').textContent = actionBusy && actionLabel.startsWith('Stopping') ? 'Shutting down…' : 'Shut down';
       document.getElementById('force-btn').disabled = actionBusy || vm.state !== 'running';
+      document.getElementById('delete-btn').disabled = actionBusy || !(['stopped','broken'].includes(vm.state) && vm.pid === null);
+      for (const field of document.querySelectorAll('#settings-form select, #settings-form input, #settings-form button, #shared-folder-form input, #shared-folder-form button')) field.disabled = actionBusy || vm.state !== 'stopped';
       const sharePath = document.getElementById('shared-folder-path');
       sharePath.disabled = actionBusy || vm.state === 'running';
       document.getElementById('shared-folder-form').querySelector('button[type="submit"]').disabled = actionBusy || vm.state === 'running';
@@ -318,11 +391,22 @@
     }
     async function refreshState() {
       try {
-        const data = await request('state'); latest = data.vms || []; gpuOptions = data.gpus || [];
+        const data = await request('state'); latest = data.vms || []; gpuOptions = data.gpus || []; hostResources = data.resources || {};
         if (!latest.some(vm => vm.name === selected)) selected = latest[0]?.name || null;
         const gpuSelect = document.getElementById('gpu-select');
         const oldValue = gpuSelect.value; gpuSelect.replaceChildren();
         for (const gpu of gpuOptions) { const option = document.createElement('option'); option.value = gpu.number; option.textContent = `${gpu.number}. ${gpu.label}`; gpuSelect.append(option); }
+        const createGpu = document.getElementById('create-gpu-select'); createGpu.replaceChildren();
+        const auto = document.createElement('option'); auto.value='auto'; auto.textContent='Auto select (recommended)'; createGpu.append(auto);
+        for (const gpu of gpuOptions) { const option = document.createElement('option'); option.value=gpu.number; option.textContent=`${gpu.number}. ${gpu.label}`; createGpu.append(option); }
+        if (gpuOptions.some(g => g.number === oldValue)) gpuSelect.value = oldValue;
+        const cpuSelect=document.querySelector('#create-form select[name="cpus"]');
+        cpuSelect.replaceChildren();
+        for(let n=1;n<=Math.max(1,Math.min(16,hostResources.cpus||4));n++){const option=document.createElement('option');option.value=String(n);option.textContent=`${n} ${n===1?'core':'cores'}`;if(n===4)option.selected=true;cpuSelect.append(option);}
+        const memorySelect=document.querySelector('#create-form select[name="memory"]');
+        memorySelect.replaceChildren();
+        for(const n of [4,8,12,16]){if(n>(hostResources.max_vm_memory_gb||8))continue;const option=document.createElement('option');option.value=String(n);option.textContent=`${n} GB`;if(n===8)option.selected=true;memorySelect.append(option);}
+        document.getElementById('host-capacity').textContent=`Host: ${hostResources.cpus||'—'} CPU cores · ${hostResources.memory_gb||'—'} GB RAM · ${hostResources.free_disk_gb??'—'} GB free. VM files will be stored in ${hostResources.vm_directory||'the Reims VM folder'}.`;
         render();
       } catch (error) { toast(error.message, true); }
     }
@@ -336,6 +420,50 @@
       catch (error) { toast(error.message, true); }
       finally { actionBusy = false; actionLabel = ''; await refreshState(); }
     }
+    function openCreateView(){
+      createViewOpen=true; clearInterval(usbPoll); usbPoll=null; render();
+      document.getElementById('create-form').elements.name.focus();
+    }
+    document.getElementById('open-create').onclick=openCreateView;
+    document.getElementById('open-create-empty').onclick=openCreateView;
+    document.getElementById('close-create').onclick=()=>{createViewOpen=false;render();};
+    document.getElementById('create-form').elements.graphics.onchange=event=>{
+      const compatibility=event.target.value==='vmware-svga';
+      document.getElementById('create-gpu-select').disabled=compatibility;
+      document.querySelector('#create-form select[name="displays"]').disabled=compatibility;
+      if(compatibility)document.querySelector('#create-form select[name="displays"]').value='1';
+    };
+    document.getElementById('create-form').onsubmit=async event=>{
+      event.preventDefault(); if(createBusy)return;
+      const form=event.currentTarget; const data=new FormData(form);
+      const payload=Object.fromEntries(data.entries());
+      for(const name of ['borderless','audio','network','logs','start_after'])payload[name]=form.elements[name].checked;
+      createBusy=true;
+      const submit=document.getElementById('create-submit');const progress=document.getElementById('create-progress');
+      submit.disabled=true;submit.textContent='Creating…';progress.textContent='Preparing the macOS recovery image and VM. This can take a while; keep this window open.';
+      try{
+        const result=await request('vm/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        toast(result.message||'VM created.');selected=payload.name;createViewOpen=false;await refreshState();
+      }catch(error){progress.textContent=error.message;toast(error.message,true);}
+      finally{createBusy=false;submit.disabled=false;submit.textContent='Create macOS VM';}
+    };
+    document.getElementById('delete-btn').onclick=()=>{
+      const vm=latest.find(item=>item.name===selected);
+      if(!vm||!(['stopped','broken'].includes(vm.state)&&vm.pid===null)){toast('Only stopped or broken VMs can be deleted.',true);return;}
+      deleteTarget=vm.name;const input=document.getElementById('delete-name');input.value='';
+      document.getElementById('delete-target').textContent=vm.name;
+      document.getElementById('delete-confirm').disabled=true;
+      document.getElementById('delete-modal').hidden=false;input.focus();
+    };
+    document.getElementById('delete-name').oninput=event=>{document.getElementById('delete-confirm').disabled=event.target.value!==deleteTarget;};
+    document.getElementById('delete-cancel').onclick=()=>{document.getElementById('delete-modal').hidden=true;deleteTarget=null;};
+    document.getElementById('delete-confirm').onclick=async()=>{
+      if(!deleteTarget||document.getElementById('delete-name').value!==deleteTarget)return;
+      const name=deleteTarget;const button=document.getElementById('delete-confirm');button.disabled=true;button.textContent='Deleting…';
+      try{const result=await request('vm/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});document.getElementById('delete-modal').hidden=true;deleteTarget=null;toast(result.message||'VM and files deleted.');selected=null;await refreshState();}
+      catch(error){toast(error.message,true);button.disabled=false;}
+      finally{button.textContent='Delete VM and files';}
+    };
     async function refreshUsb() {
       const body = document.getElementById('usb-list');
       const status = document.getElementById('usb-scan-status');
@@ -528,7 +656,7 @@
     };
     document.getElementById('settings-form').onsubmit=async event=>{
       event.preventDefault(); if(!selected)return;
-      if(latest.find(v=>v.name===selected)?.state==='running'){toast('Shut down the VM before saving settings.',true);return;}
+      if(latest.find(v=>v.name===selected)?.state!=='stopped'){toast('Select a stopped VM before saving settings.',true);return;}
       const form=event.currentTarget;
       const saveButton=form.querySelector('button[type="submit"]');
       saveButton.disabled=true;
@@ -536,7 +664,7 @@
       const payload={name:selected,cpus:form.elements.cpus.value,memory:form.elements.memory.value,resolution:form.elements.resolution.value,refresh:form.elements.refresh.value,gpu:form.elements.gpu.value,graphics:form.elements.graphics.value,borderless:form.elements.borderless.checked,audio:form.elements.audio.checked,network:form.elements.network.checked,logs:form.elements.logs.checked};
       try{const result=await request('vm/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});toast(result.message||'Settings saved.');await refreshState();}
       catch(error){toast(error.message,true);}
-      finally{saveButton.textContent='Save settings';saveButton.disabled=latest.find(v=>v.name===selected)?.state==='running';}
+      finally{saveButton.textContent='Save settings';saveButton.disabled=latest.find(v=>v.name===selected)?.state!=='stopped';}
     };
     refreshState(); setInterval(refreshState,5000); loadUpdatePreferences();
   </script>
