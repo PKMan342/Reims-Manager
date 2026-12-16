@@ -1,3 +1,45 @@
+reims-manager (1.0.2-7) unstable; urgency=medium
+
+  * Release the 1.0.2 feature set as stable with the settings command matched
+    to current reims-ctl options.
+  * Use --refresh-rate auto for the host refresh-rate choice and remove the
+    unsupported HiDPI and separate video-acceleration toggles.
+  * Keep the custom dark UI, USB passthrough safeguards, and shared-folder
+    controls in the stable package.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
+
+reims-manager (1.0.2-6) unstable; urgency=medium
+
+  * Align VM settings saves with the current reims-ctl flags, including
+    --refresh-rate auto; remove unsupported HiDPI and separate video
+    acceleration controls.
+  * Replace the tab strip with a custom themed sidebar layout and clarify VM
+    status and overview presentation.
+  * Keep labels, links, and USB table text legible across host GTK themes.
+  * Make the VM settings page scrollable so all controls remain reachable on
+    shorter screens.
+  * Show each USB device's physical port when available and current bus/address
+    in both interfaces to make same-port Apple re-enumeration and troubleshooting
+    clearer.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
+
+reims-manager (1.0.2-5) unstable; urgency=medium
+
+  * Add a Reims Manager GTK theme so the native interface has a consistent
+    appearance across desktop themes.
+  * Fix light-theme contrast by explicitly setting the window, panel, and label
+    colors instead of relying on inherited desktop theme colors.
+  * Limit physical USB passthrough to four devices and exclude virtual inputs.
+  * Match Apple USB devices by physical port when possible and suppress the
+    duplicate row produced when an iPhone re-enumerates on that port.
+  * Show slot use in both interfaces and check capacity before host release.
+  * Select update assets by package format and document the groundwork and
+    limitations for distro update managers and Apple Watch support.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Tue, 24 Nov 2026 10:00:00 -0600
+
 reims-manager (1.0.2-4) unstable; urgency=medium
 
   * Keep prerelease builds out of the update channel for stable installs.

@@ -74,6 +74,7 @@
     th { color: var(--muted); font-size: 12px; font-weight: 550; }
     td.device { min-width: 220px; }
     .usb-device-hint { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .usb-device-meta { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; font-family: ui-monospace, monospace; }
     .usb-note { margin: 0 0 13px; color: var(--muted); }
     pre { min-height: 120px; max-height: 420px; overflow: auto; background: #0c1016; border: 1px solid var(--stroke); border-radius: 9px; padding: 13px; color: #c7d5e8; white-space: pre-wrap; overflow-wrap: anywhere; }
     .empty { border: 1px dashed #475365; border-radius: 14px; padding: 36px; color: var(--muted); text-align: center; }
@@ -165,9 +166,7 @@
                 <label>Graphics backend
                   <select name="graphics"><option value="reims-vgpu">Reims vGPU (accelerated)</option><option value="vmware-svga">VMware SVGA (compatibility, no acceleration)</option></select>
                 </label>
-                <label class="check"><input type="checkbox" name="video_acceleration" checked> Host video acceleration</label>
                 <label class="check"><input type="checkbox" name="borderless" checked> Borderless fullscreen</label>
-                <label class="check"><input type="checkbox" name="hidpi"> HiDPI (higher render load)</label>
                 <label class="check"><input type="checkbox" name="audio" checked> VM audio</label>
                 <label class="check"><input type="checkbox" name="network" checked> VM network</label>
                 <label class="check"><input type="checkbox" name="logs"> Keep QEMU logs</label>
@@ -199,12 +198,12 @@
         <section class="tab-content" id="tab-updates">
           <div class="card">
             <h2>Reims Manager updates</h2>
-            <p class="usb-note">Check GitHub over HTTPS for a newer Reims Manager release. Update downloads come from the official GitHub release page and are never installed without your action. Linux Mint Update Manager needs a signed APT repository; this release does not configure one.</p>
+            <p class="usb-note">Check GitHub over HTTPS for a newer Reims Manager release. Update downloads come from the official GitHub release page and are never installed without your action. Showing releases in Linux distribution update managers requires signed package repositories; this release does not configure them.</p>
             <label class="check"><input id="auto-update-check" type="checkbox"> Automatically check for updates</label>
             <div class="toolbar" style="margin-top:14px">
               <button id="check-updates" class="primary" type="button">Check for Updates</button>
             </div>
-            <p id="update-status" class="hint" aria-live="polite">Installed version: 1.0.2-4</p>
+            <p id="update-status" class="hint" aria-live="polite">Installed version: 1.0.2-6</p>
             <p><a id="update-link" hidden target="_blank" rel="noopener noreferrer">Download update</a></p>
           </div>
         </section>
@@ -279,8 +278,6 @@
       const refreshValue = refresh ? refresh[1] : 'host';
       form.elements.refresh.value = [...form.elements.refresh.options].some(o => o.value === refreshValue) ? refreshValue : 'host';
       form.elements.borderless.checked = display.includes('borderless') || resolution === 'host';
-      form.elements.hidpi.checked = display.includes('HiDPI');
-      form.elements.video_acceleration.checked = detail(vm, 'video', 'on').toLowerCase().startsWith('on');
       form.elements.graphics.value = detail(vm, 'graphics', 'reims-vgpu').toLowerCase().includes('vmware-svga') ? 'vmware-svga' : 'reims-vgpu';
       form.elements.audio.checked = detail(vm, 'audio', 'on').startsWith('on');
       form.elements.network.checked = !detail(vm, 'network', 'user').startsWith('off');
@@ -351,6 +348,7 @@
       try {
         const data = await request('usb?name=' + encodeURIComponent(vmName));
         if (selected !== vmName) return;
+        status.textContent = `Physical device slots: ${data.capacity.used} / ${data.capacity.limit} · virtual keyboard and mouse excluded.`;
         body.replaceChildren();
         if (!data.devices.length) {
           body.innerHTML = '<tr><td colspan="3">No USB devices found. Plug one in and scan again.</td></tr>';
@@ -367,15 +365,19 @@
               name.append(document.createElement('br'), tip);
             }
           }
+          const location = document.createElement('small');
+          location.className = 'usb-device-meta';
+          location.textContent = `${device.host_port ? `Port ${device.host_port} · ` : ''}USB ${String(device.bus).padStart(3,'0')}:${String(device.address).padStart(3,'0')}`;
+          name.append(document.createElement('br'), location);
           const state = document.createElement('td');
           state.textContent=device.attached
             ? (device.attached_to_running_vm ? (device.available_on_host ? 'Connected to VM' : 'In use by VM') : 'Returned to Linux (VM stopped)')
-            : (device.available_on_host ? 'Available in Linux' : 'In use by another app');
+            : (device.already_represented ? 'Already connected' : device.available_on_host ? 'Available in Linux' : 'In use by another app');
           const cell = document.createElement('td');
           const button = document.createElement('button');
           button.className = device.attached ? '' : 'primary';
           button.textContent = device.attached ? 'Return to Linux' : 'Connect to Mac';
-          button.disabled = usbBusy || actionBusy || (!device.attached && (!device.available_on_host || latest.find(v=>v.name===vmName)?.state!=='running'));
+          button.disabled = usbBusy || actionBusy || (!device.attached && (device.already_represented || !device.available_on_host || data.capacity.used >= data.capacity.limit || latest.find(v=>v.name===vmName)?.state!=='running'));
           button.onclick = async () => {
             if (usbBusy) return;
             usbBusy = true;
@@ -396,7 +398,7 @@
           };
           cell.append(button); row.append(name, state, cell); body.append(row);
         }
-        status.textContent = `Scan complete · ${data.devices.length} device${data.devices.length === 1 ? '' : 's'} found.`;
+        status.textContent += ` Scan complete · ${data.devices.length} device${data.devices.length === 1 ? '' : 's'} found.`;
       } catch (error) {
         if (selected === vmName) {
           body.replaceChildren(); const row = document.createElement('tr'); const cell = document.createElement('td');
@@ -531,7 +533,7 @@
       const saveButton=form.querySelector('button[type="submit"]');
       saveButton.disabled=true;
       saveButton.textContent='Saving…';
-      const payload={name:selected,cpus:form.elements.cpus.value,memory:form.elements.memory.value,resolution:form.elements.resolution.value,refresh:form.elements.refresh.value,gpu:form.elements.gpu.value,graphics:form.elements.graphics.value,borderless:form.elements.borderless.checked,hidpi:form.elements.hidpi.checked,video_acceleration:form.elements.video_acceleration.checked,audio:form.elements.audio.checked,network:form.elements.network.checked,logs:form.elements.logs.checked};
+      const payload={name:selected,cpus:form.elements.cpus.value,memory:form.elements.memory.value,resolution:form.elements.resolution.value,refresh:form.elements.refresh.value,gpu:form.elements.gpu.value,graphics:form.elements.graphics.value,borderless:form.elements.borderless.checked,audio:form.elements.audio.checked,network:form.elements.network.checked,logs:form.elements.logs.checked};
       try{const result=await request('vm/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});toast(result.message||'Settings saved.');await refreshState();}
       catch(error){toast(error.message,true);}
       finally{saveButton.textContent='Save settings';saveButton.disabled=latest.find(v=>v.name===selected)?.state==='running';}
