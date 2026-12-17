@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-dmg:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v4
