@@ -52,6 +52,7 @@ SHARE_DEVICE_ID = "reims_manager_share_nic"
 SHARE_URL = "smb://10.0.3.4/qemu"
 USB_ACTION_LOCK = threading.Lock()
 VM_CREATE_LOCK = threading.Lock()
+ARM_FIRSTBOOT_MARKER = ".reims-manager-arm-firstboot-attempted"
 
 
 class ManagerError(Exception):
@@ -214,6 +215,36 @@ def parse_show(text: str) -> dict[str, str]:
     return result
 
 
+def arm_firstboot_state(vm: dict) -> dict:
+    """Describe Reims' required post-first-boot step for an ARM macOS VM."""
+    details = vm.get("details", {})
+    is_arm_macos = str(details.get("kind", "")).lower().startswith("arm64 macos guest")
+    directory = Path(str(vm.get("dir", ""))).expanduser()
+    if not is_arm_macos or not directory.is_dir():
+        return {"pending": False, "attempted": False, "can_finish": False}
+    pending = any((directory / filename).is_file() for filename in ("disk.pre-eacs", "aux.pre-eacs"))
+    marker = directory / ARM_FIRSTBOOT_MARKER
+    attempted = marker.is_file()
+    return {
+        "pending": pending,
+        "attempted": attempted,
+        "can_finish": pending and attempted and vm.get("state") == "stopped",
+    }
+
+
+def mark_arm_firstboot_attempt(vm: dict) -> None:
+    state = arm_firstboot_state(vm)
+    if not state["pending"]:
+        return
+    directory = Path(str(vm.get("dir", ""))).expanduser()
+    marker = directory / ARM_FIRSTBOOT_MARKER
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+    except OSError as exc:
+        raise ManagerError(f"Could not record the macOS 27 first-boot attempt: {exc}") from exc
+
+
 def list_vms() -> list[dict]:
     try:
         rows = json.loads(run_reims("list", "--json", timeout=30))
@@ -226,15 +257,15 @@ def list_vms() -> list[dict]:
             details = parse_show(run_reims("show", name, timeout=30))
         except ManagerError as exc:
             details = {"details_error": str(exc)}
-        result.append(
-            {
-                "name": name,
-                "state": row.get("state", "unknown"),
-                "pid": row.get("pid"),
-                "dir": row.get("dir", ""),
-                "details": details,
-            }
-        )
+        vm = {
+            "name": name,
+            "state": row.get("state", "unknown"),
+            "pid": row.get("pid"),
+            "dir": row.get("dir", ""),
+            "details": details,
+        }
+        vm["arm_firstboot"] = arm_firstboot_state(vm)
+        result.append(vm)
     return result
 
 
@@ -374,6 +405,11 @@ def create_vm(payload: dict) -> str:
         if name.casefold() in existing:
             raise ManagerError(f"A VM named '{name}' already exists. Choose another name.")
         output = run_reims(*args, timeout=3600)
+    if arm_macos:
+        return (output + "\n" if output else "") + (
+            "Start this macOS 27 VM once. After it resets or shows the APFS boot-object error, "
+            "stop it and choose Finish first-boot setup in Reims Manager, then start it again."
+        )
     return output or f"Created '{name}'. The macOS installer may need internet during Setup Assistant."
 
 
@@ -385,6 +421,45 @@ def delete_vm(name: str) -> str:
     run_reims("delete", name, "--yes", timeout=120)
     release_vm_usb_state(name)
     return f"Deleted '{name}' and its VM files."
+
+
+def finish_arm_firstboot(name: str) -> str:
+    vm = get_vm(name)
+    state = arm_firstboot_state(vm)
+    if not state["pending"]:
+        raise ManagerError("This VM has no pending macOS ARM first-boot restore step.")
+    if vm["state"] != "stopped" or vm.get("pid") is not None:
+        raise ManagerError("Stop the VM before finishing its first-boot restore step.")
+    if not state["attempted"]:
+        raise ManagerError("Start this macOS 27 VM once first. After it resets or shows the APFS boot-object error, stop it and finish the restore here.")
+    restore = shutil.which("reims-restore") or str(HOME / ".cargo" / "bin" / "reims-restore")
+    if not Path(restore).is_file():
+        raise ManagerError("reims-restore was not found. Update Reims vGPU and try again.")
+    env = os.environ.copy()
+    env["PATH"] = f"{HOME / '.cargo' / 'bin'}:{env.get('PATH', '')}"
+    try:
+        result = subprocess.run(
+            [restore, "finish-eacs", str(Path(vm["dir"]).expanduser())],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ManagerError("Finishing macOS 27's first boot timed out. Check the Reims restore log before retrying.") from exc
+    except OSError as exc:
+        raise ManagerError(f"Could not run reims-restore: {exc}") from exc
+    output = (result.stdout or "").strip()
+    error = (result.stderr or "").strip()
+    if result.returncode:
+        raise ManagerError(error or output or f"reims-restore exited with status {result.returncode}")
+    if not arm_firstboot_state(vm)["pending"]:
+        try:
+            (Path(vm["dir"]).expanduser() / ARM_FIRSTBOOT_MARKER).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return (output + "\n" if output else "") + "Now start the VM again. If Reims asks for one more first boot, stop it and use Finish first-boot setup here again."
 
 
 def get_vm(name: str) -> dict:
@@ -1253,7 +1328,15 @@ def do_action(name: str, action: str) -> str:
             if not smbd_path():
                 raise ManagerError("This VM has a shared folder configured, but Samba's smbd is missing. Install it with `sudo apt install samba`, or remove the shared folder setting.")
             checked_shared_folder(folder)
-        return run_reims("start", name, timeout=180)
+        output = run_reims("start", name, timeout=180)
+        firstboot = arm_firstboot_state(vm)
+        mark_arm_firstboot_attempt(vm)
+        if firstboot["pending"]:
+            return (output + "\n" if output else "") + (
+                "macOS 27 first boot: after the VM resets or shows the APFS boot-object error, "
+                "stop it and choose Finish first-boot setup in Reims Manager, then start it again."
+            )
+        return output
     if action == "stop":
         result = run_reims("stop", name, timeout=120)
         release_vm_usb_state(name)
@@ -1397,6 +1480,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"message": message or "VM created."})
             elif route == "/api/vm/delete":
                 message = delete_vm(body.get("name", ""))
+                self._send(200, {"message": message})
+            elif route == "/api/vm/finish-firstboot":
+                message = finish_arm_firstboot(body.get("name", ""))
                 self._send(200, {"message": message})
             elif route == "/api/vm/action":
                 message = do_action(body.get("name", ""), body.get("action", ""))

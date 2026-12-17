@@ -4,10 +4,12 @@ reims-manager (1.0.3-2) unstable; urgency=medium
     restore, with runtime CPU-emulation guidance for x86-64 hosts.
   * Hide x86 VM-only advanced controls for the macOS 27 ARM profile and keep
     its Reims vGPU single-display configuration explicit.
+  * Add a guided first-boot completion action for the ARM restore step that
+    produces Ambrosia's APFS boot-object error when left unfinished.
   * Refresh the README with current architecture support, setup limitations,
     and UI screenshots.
 
- -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 19:27:00 -0600
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 20:30:00 -0600
 
 reims-manager (1.0.3-1) unstable; urgency=medium
 

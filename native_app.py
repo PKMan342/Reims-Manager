@@ -668,6 +668,24 @@ class ReimsManager(Gtk.Application):
         summary_box.pack_start(self.overview, False, False, 0)
         summary.add(summary_box)
         page.pack_start(summary, False, False, 0)
+        self.arm_firstboot_frame = Gtk.Frame()
+        self.arm_firstboot_frame.get_style_context().add_class("app-card")
+        self.arm_firstboot_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        firstboot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        firstboot_box.set_border_width(14)
+        self.arm_firstboot_message = Gtk.Label(xalign=0)
+        self.arm_firstboot_message.set_line_wrap(True)
+        self.arm_firstboot_message.get_style_context().add_class("dim-label")
+        firstboot_box.pack_start(self.arm_firstboot_message, False, False, 0)
+        self.arm_firstboot_button = Gtk.Button(label="Finish first-boot setup")
+        self.arm_firstboot_button.get_style_context().add_class("suggested-action")
+        self.arm_firstboot_button.set_halign(Gtk.Align.START)
+        self.arm_firstboot_button.connect("clicked", self.on_finish_firstboot)
+        firstboot_box.pack_start(self.arm_firstboot_button, False, False, 0)
+        self.arm_firstboot_frame.add(firstboot_box)
+        self.arm_firstboot_frame.set_no_show_all(True)
+        self.arm_firstboot_frame.hide()
+        page.pack_start(self.arm_firstboot_frame, False, False, 0)
         guide = Gtk.LinkButton.new_with_label(
             "https://github.com/steelbrain/reims-vgpu",
             "Reims installation and setup guide",
@@ -963,6 +981,7 @@ class ReimsManager(Gtk.Application):
                 self.start_button.set_sensitive(False)
                 self.stop_button.set_sensitive(False)
                 self.delete_button.set_sensitive(False)
+                self.arm_firstboot_frame.hide()
                 self.set_settings_sensitive(False)
                 for control in getattr(self, "share_controls", []):
                     control.set_sensitive(False)
@@ -989,6 +1008,7 @@ class ReimsManager(Gtk.Application):
                 self.start_button.set_sensitive(False)
                 self.stop_button.set_sensitive(False)
                 self.delete_button.set_sensitive(False)
+                self.arm_firstboot_frame.hide()
                 self.set_settings_sensitive(False)
                 for control in self.share_controls:
                     control.set_sensitive(False)
@@ -1020,6 +1040,18 @@ class ReimsManager(Gtk.Application):
         self.start_button.set_sensitive(stopped and not self.action_in_progress)
         self.stop_button.set_sensitive(running and not self.action_in_progress)
         self.delete_button.set_sensitive(deletable and not self.action_in_progress)
+        firstboot = row.get("arm_firstboot", {})
+        pending_firstboot = bool(firstboot.get("pending"))
+        self.arm_firstboot_frame.set_visible(pending_firstboot)
+        if pending_firstboot:
+            self.arm_firstboot_message.set_text(
+                "The first boot reached its APFS handoff. Reims needs to finish preparing macOS's Data volume before Setup Assistant can start."
+                if firstboot.get("can_finish") else
+                "Start this macOS 27 VM once. After it resets or shows the APFS boot-object error, stop it and finish this step here."
+            )
+        self.arm_firstboot_button.set_sensitive(
+            bool(firstboot.get("can_finish")) and not self.action_in_progress
+        )
         self.set_settings_sensitive(stopped and not self.action_in_progress)
         for control in self.share_controls:
             control.set_sensitive(stopped and not self.action_in_progress)
@@ -1126,6 +1158,29 @@ class ReimsManager(Gtk.Application):
         self.status_after_refresh = error or result or "Done"
         self.refresh_vms()
         return False
+
+    def on_finish_firstboot(self, *_):
+        name = self.selected_vm()
+        if not name or self.action_in_progress:
+            return
+        self.action_in_progress = True
+        self.vm_select.set_sensitive(False)
+        self.refresh_button.set_sensitive(False)
+        self.arm_firstboot_button.set_sensitive(False)
+
+        def done(result, error):
+            self.action_in_progress = False
+            self.vm_select.set_sensitive(True)
+            self.refresh_button.set_sensitive(True)
+            self.status_after_refresh = error or result or "First-boot setup finished. Start the VM again."
+            self.refresh_vms()
+            return False
+
+        self.background(
+            lambda: backend.finish_arm_firstboot(name),
+            done,
+            status="Finishing macOS 27 first-boot setup…",
+        )
 
     def refresh_usb(self):
         name = self.selected_vm()

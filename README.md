@@ -18,13 +18,15 @@ The creator can make a macOS 27 **ARM64** VM from Apple's current IPSW restore i
 
 On an Intel or AMD x86-64 Linux host, QEMU's TCG emulates the ARM CPU by translating instructions while the VM runs. This does **not** convert macOS or ARM app files into x86-64 binaries. The GPU can still accelerate graphics, but CPU-heavy tasks remain much slower than a native-architecture KVM VM. On an ARM64 Linux host, Reims can use hardware virtualization instead. See the [Reims ARM guest guide](https://reims-vgpu.com/docs/apple-silicon/) for upstream details.
 
-The Manager uses `reims-ctl create --ipsw latest` for macOS 27. Apple supplies the current restore image; the download is about 25 GB. The ARM profile uses Reims vGPU and one display. After the VM's first boot creates its Data volume and resets, finish the restore from a terminal:
+The Manager uses `reims-ctl create --ipsw latest` for macOS 27. Apple supplies the current restore image; the download is about 25 GB. The ARM profile uses Reims vGPU and one display. Start the VM once from Reims Manager. After its first boot resets or shows the Ambrosia APFS boot-object error, stop it; the overview then offers **Finish first-boot setup**. Choose that action and start the VM again. If Reims requests one more first boot, repeat the action after that boot.
+
+For manual recovery, the equivalent command is:
 
 ```sh
 reims-restore finish-eacs ~/.local/share/reims-ctl/vms/VM_NAME
 ```
 
-If the command asks for one more first boot, start the VM again and run the command after that boot. The following start proceeds to Setup Assistant. Keep enough free host storage for the restore image and the VM's growing virtual disk.
+The following start proceeds to Setup Assistant. Keep enough free host storage for the restore image and the VM's growing virtual disk.
 
 ## Features
 

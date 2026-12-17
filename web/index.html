@@ -194,6 +194,12 @@
           </div>
         </section>
 
+        <section id="arm-firstboot-card" class="card" hidden>
+          <h2>Finish macOS 27 first boot</h2>
+          <p id="arm-firstboot-message" class="warning"></p>
+          <button id="finish-firstboot-btn" class="primary" disabled>Finish first-boot setup</button>
+        </section>
+
         <div class="tabs">
           <button class="tab active" data-tab="settings">Settings</button>
           <button class="tab" data-tab="share">Shared folder</button>
@@ -377,6 +383,18 @@
       document.getElementById('stop-btn').textContent = actionBusy && actionLabel.startsWith('Stopping') ? 'Shutting down…' : 'Shut down';
       document.getElementById('force-btn').disabled = actionBusy || vm.state !== 'running';
       document.getElementById('delete-btn').disabled = actionBusy || !(['stopped','broken'].includes(vm.state) && vm.pid === null);
+      const firstboot = vm.arm_firstboot || {};
+      const firstbootCard = document.getElementById('arm-firstboot-card');
+      firstbootCard.hidden = !firstboot.pending;
+      const firstbootMessage = document.getElementById('arm-firstboot-message');
+      if (firstboot.pending) {
+        firstbootMessage.textContent = firstboot.can_finish
+          ? 'The first boot reached its APFS handoff. Reims needs to finish preparing the macOS Data volume before Setup Assistant can start.'
+          : firstboot.attempted
+            ? 'After the VM resets or shows the APFS boot-object error, stop it, then finish this step here.'
+            : 'Start this VM once. After it resets or shows the APFS boot-object error, stop it and finish this step here.';
+      }
+      document.getElementById('finish-firstboot-btn').disabled = actionBusy || !firstboot.can_finish;
       for (const field of document.querySelectorAll('#settings-form select, #settings-form input, #settings-form button, #shared-folder-form input, #shared-folder-form button')) field.disabled = actionBusy || vm.state !== 'stopped';
       const sharePath = document.getElementById('shared-folder-path');
       sharePath.disabled = actionBusy || vm.state !== 'stopped';
@@ -421,6 +439,17 @@
       try { const data = await request('vm/action', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:selected,action})}); toast(data.message); }
       catch (error) { toast(error.message, true); }
       finally { actionBusy = false; actionLabel = ''; await refreshState(); }
+    }
+    async function finishFirstboot() {
+      if (!selected || actionBusy) return;
+      const button=document.getElementById('finish-firstboot-btn');
+      button.disabled=true;button.textContent='Finishing…';
+      try {
+        const data=await request('vm/finish-firstboot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:selected})});
+        toast(data.message||'First-boot setup finished.');
+        await refreshState();
+      } catch(error) { toast(error.message,true); }
+      finally { button.textContent='Finish first-boot setup';await refreshState(); }
     }
     function openCreateView(){
       createViewOpen=true; clearInterval(usbPoll); usbPoll=null; render();
@@ -649,6 +678,7 @@
     }));
     document.getElementById('start-btn').onclick=()=>action('start');
     document.getElementById('stop-btn').onclick=()=>action('stop');
+    document.getElementById('finish-firstboot-btn').onclick=finishFirstboot;
     document.getElementById('force-btn').onclick=()=>action('force-stop');
     document.getElementById('refresh-btn').onclick=refreshState;
     document.getElementById('quit-btn').onclick=async()=>{
