@@ -4,13 +4,19 @@ on:
   push:
     tags:
       - '1.0.3-3'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing prerelease tag to upload the DMG to
+        required: true
+        default: '1.0.3-3'
 
 permissions:
   contents: write
 
 jobs:
   build-dmg:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v4
@@ -48,4 +54,5 @@ jobs:
       - name: Attach DMG to this prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg" --clobber --repo "$GITHUB_REPOSITORY"
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg" --clobber --repo "$GITHUB_REPOSITORY"
