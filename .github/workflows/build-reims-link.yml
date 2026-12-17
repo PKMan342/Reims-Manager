@@ -28,9 +28,9 @@ jobs:
           APP="$RUNNER_TEMP/Reims Link.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp macos/ReimsLink/Info.plist "$APP/Contents/Info.plist"
-          swiftc -O -target arm64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
+          swiftc -O -parse-as-library -target arm64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
             macos/ReimsLink/ReimsLinkApp.swift -o "$RUNNER_TEMP/ReimsLink-arm64"
-          swiftc -O -target x86_64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
+          swiftc -O -parse-as-library -target x86_64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
             macos/ReimsLink/ReimsLinkApp.swift -o "$RUNNER_TEMP/ReimsLink-x86_64"
           lipo -create "$RUNNER_TEMP/ReimsLink-arm64" "$RUNNER_TEMP/ReimsLink-x86_64" \
             -output "$APP/Contents/MacOS/ReimsLink"
