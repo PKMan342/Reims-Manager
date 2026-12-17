@@ -2,43 +2,6 @@
 
 Reims Manager is a native GTK desktop app for managing virtual machines created by [Reims vGPU](https://github.com/steelbrain/reims-vgpu). It currently targets Linux desktop systems such as Ubuntu and other Linux distros (Ones that support .deb).
 
-## Reims Manager 1.0.2-4 — Pre-Release
-
-This pre-release focuses on USB passthrough, Apple mobile devices, and clearer graphics choices.
-
-- Connect a device to the running VM or return it to Linux with one clearly labeled action.
-- USB devices are rescanned every five seconds while the USB page is open.
-- Attach and detach actions are serialized, checked against the current USB device identity, and protected against Linux reusing a bus/address for a different device.
-- USB troubleshooting details are tucked into an optional section; the main list focuses on the device, its status, and the action.
-- USB state files are written atomically with private file permissions.
-- Improved progress and status messages in the GTK and browser interfaces.
-- Safely unmounts mounted USB drive volumes from Linux during connection, then passes the whole USB device to the VM.
-- Restores Mint's Apple USB service after an interrupted iPhone attach when QEMU no longer has a manager-owned USB device attached.
-- Detects the VM's active USB controller and hotplugs to that bus; it no longer assumes every VM has a dedicated `hostpass.0` controller.
-- Correctly recognizes mounted partitions belonging to a USB disk before attempting the safe unmount.
-- Gives connected iPhone/iPad devices specific unlock, Trust, and passcode guidance in the USB list.
-- Adds an explicit graphics backend setting: Reims vGPU for accelerated graphics, or QEMU VMware SVGA as a compatibility fallback without acceleration.
-- Stable builds no longer offer prereleases as updates. Update checks use the official GitHub Releases API over HTTPS and link directly to the HTTPS `.deb` asset.
-
-The guest operating system still needs its own drivers to recognize a passed-through device. Linux gives up access while the VM owns it. USB volumes that Linux currently has mounted are unmounted before passthrough; open files or transfers can make Linux refuse the unmount, in which case the app explains what to close. The manager does not install system rules or persist device permissions.
-
-## Reims Manager 1.0.1 — Stable
-
-The stable app can:
-
-- List Reims VMs and show their state and virtual hardware.
-- Start and stop a VM. Starting uses the host display resolution and borderless mode.
-- List host USB devices and attach or detach a selected device while a VM is running.
-- Show guest USB diagnostics and recent Reims/QEMU logs.
-- Edit supported CPU, RAM, GPU, video acceleration, resolution, refresh rate, HiDPI, borderless, audio, network, and logging settings for a stopped VM.
-- Share a selected Linux folder with macOS through QEMU's SMB support.
-- Check GitHub for updates, with optional automatic checks.
-
-Settings apply on the VM's next start, and **Start** preserves them instead of silently forcing host resolution. Start and shutdown show progress and prevent duplicate clicks.
-
-The **Shared folder** section can expose one Linux folder to macOS with QEMU's private SMB network. The guest can read and write the selected folder while the VM runs. It requires Samba's `smbd` on the host (`sudo apt install samba`); Reims Manager does not install or enable Samba. Without `smbd`, the app shows that requirement and will not save an unusable share. In macOS Finder, use **Go → Connect to Server** and enter `smb://10.0.3.4/qemu`. The share uses a private VM network and is not available from your local network.
-
-The **Updates** section has a **Check for Updates** action and an opt-in automatic check setting. Enabling it checks immediately, then at app launch no more than once per day. It links to the newer release `.deb`; Reims Manager never downloads or installs an update without your action. Update checks contact the public GitHub Releases API for `phuf2012/Reims-Manager` over HTTPS. Linux Mint Update Manager needs a signed APT repository; this GitHub-release workflow does not configure one yet.
 
 ### Beta and future ideas
 
