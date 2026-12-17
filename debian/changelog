@@ -1,3 +1,54 @@
+reims-manager (1.0.3-2) unstable; urgency=medium
+
+  * Add guided creation of experimental macOS 27 ARM64 VMs through Reims IPSW
+    restore, with runtime CPU-emulation guidance for x86-64 hosts.
+  * Hide x86 VM-only advanced controls for the macOS 27 ARM profile and keep
+    its Reims vGPU single-display configuration explicit.
+  * Refresh the README with current architecture support, setup limitations,
+    and UI screenshots.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 19:27:00 -0600
+
+reims-manager (1.0.3-1) unstable; urgency=medium
+
+  * Add a guided macOS VM creation flow with basic and advanced settings.
+  * Add typed-name deletion for stopped and broken VMs.
+  * Add a maximize/restore Zoom control while preserving desktop window controls.
+  * Validate requested VM resources against host CPU, memory, and free storage.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
+
+reims-manager (1.0.2-6) unstable; urgency=medium
+
+  * Align VM settings saves with the current reims-ctl flags, including
+    --refresh-rate auto; remove unsupported HiDPI and separate video
+    acceleration controls.
+  * Replace the tab strip with a custom themed sidebar layout and clarify VM
+    status and overview presentation.
+  * Keep labels, links, and USB table text legible across host GTK themes.
+  * Make the VM settings page scrollable so all controls remain reachable on
+    shorter screens.
+  * Show each USB device's physical port when available and current bus/address
+    in both interfaces to make same-port Apple re-enumeration and troubleshooting
+    clearer.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 -0600
+
+reims-manager (1.0.2-5) unstable; urgency=medium
+
+  * Add a Reims Manager GTK theme so the native interface has a consistent
+    appearance across desktop themes.
+  * Fix light-theme contrast by explicitly setting the window, panel, and label
+    colors instead of relying on inherited desktop theme colors.
+  * Limit physical USB passthrough to four devices and exclude virtual inputs.
+  * Match Apple USB devices by physical port when possible and suppress the
+    duplicate row produced when an iPhone re-enumerates on that port.
+  * Show slot use in both interfaces and check capacity before host release.
+  * Select update assets by package format and document the groundwork and
+    limitations for distro update managers and Apple Watch support.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Tue, 24 Nov 2026 10:00:00 -0600
+
 reims-manager (1.0.2-4) unstable; urgency=medium
 
   * Keep prerelease builds out of the update channel for stable installs.
