@@ -99,6 +99,7 @@ class ReimsManager(Gtk.Application):
         self._theme_provider = provider
 
         self.window = Gtk.ApplicationWindow(application=self, title="Reims Manager")
+        self.window.set_icon_name("reims-manager")
         self.window.set_default_size(1080, 720)
         self.window.set_size_request(760, 520)
         self.header = Gtk.HeaderBar()
@@ -804,6 +805,19 @@ class ReimsManager(Gtk.Application):
         )
         self.share_connect_label.set_line_wrap(True)
         page.pack_start(self.share_connect_label, False, False, 0)
+
+        companion_info = Gtk.Label(
+            label="Reims Link for macOS provides in-VM USB controls and a one-click link to this shared folder, so you can work without switching out of a full-screen VM.",
+            xalign=0,
+        )
+        companion_info.set_line_wrap(True)
+        page.pack_start(companion_info, False, False, 0)
+        companion_link = Gtk.LinkButton.new_with_label(
+            "https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-3",
+            "Reims Link DMG and setup instructions",
+        )
+        companion_link.set_halign(Gtk.Align.START)
+        page.pack_start(companion_link, False, False, 0)
         return page
 
     def choose_shared_folder(self, *_):

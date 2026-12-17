@@ -13,4 +13,5 @@ Suggests: samba
 Description: desktop manager for Reims virtual machines
  Reims Manager provides a native GTK interface for viewing and operating
  Reims vGPU virtual machines, including selected USB passthrough operations.
- Reims vGPU must be installed separately.
+ The optional Reims Link companion app for macOS adds guest-side USB controls
+ and access to the Linux shared folder. Reims vGPU must be installed separately.

@@ -1,3 +1,14 @@
+reims-manager (1.0.3-3) unstable; urgency=medium
+
+  * Add Reims Link, a universal macOS companion app for in-VM Linux USB
+    passthrough controls, VM connection status, and shared-folder access.
+  * Add a private QEMU guest-forwarding channel with a restricted helper for
+    USB list, attach, and detach requests; expose no host network listener.
+  * Add a Reims Manager application icon and macOS DMG build workflow.
+  * Document Reims Link installation, file transfer setup, and limitations.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Thu, 17 Dec 2026 10:00:00 -0600
+
 reims-manager (1.0.3-2) unstable; urgency=medium
 
   * Add guided creation of experimental macOS 27 ARM64 VMs through Reims IPSW

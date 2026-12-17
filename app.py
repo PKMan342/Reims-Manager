@@ -36,7 +36,7 @@ USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.3-2"
+APP_VERSION = "1.0.3-3"
 APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
@@ -53,6 +53,11 @@ SHARE_URL = "smb://10.0.3.4/qemu"
 USB_ACTION_LOCK = threading.Lock()
 VM_CREATE_LOCK = threading.Lock()
 ARM_FIRSTBOOT_MARKER = ".reims-manager-arm-firstboot-attempted"
+GUEST_LINK_NET_ID = "reims_manager_link_net"
+GUEST_LINK_DEVICE_ID = "reims_manager_link_nic"
+GUEST_LINK_MAC = "52:54:00:52:4c:4b"
+GUEST_LINK_IP = "10.0.4.100"
+GUEST_LINK_PORT = 45871
 
 
 class ManagerError(Exception):
@@ -104,6 +109,9 @@ def update_settings_status() -> dict:
 
 def version_key(tag: str, prerelease: bool = False) -> tuple[tuple[int, ...], int, int] | None:
     normalized = tag.removeprefix("v")
+    if normalized.startswith("Reims-Manager "):
+        normalized = normalized.removeprefix("Reims-Manager ")
+    normalized = normalized.removesuffix(" Pre-Release")
     match = re.fullmatch(r"(\d+(?:\.\d+)*)(?:-(\d+))?", normalized)
     if not match:
         return None
@@ -534,6 +542,51 @@ def strip_shared_folder_args(args: list[str]) -> list[str]:
         cleaned.append(args[index])
         index += 1
     return cleaned
+
+
+def strip_guest_link_args(args: list[str]) -> list[str]:
+    cleaned = []
+    index = 0
+    while index < len(args):
+        if args[index] in ("-netdev", "-device") and index + 1 < len(args):
+            fields = qemu_option_fields(args[index + 1])
+            managed = (
+                args[index] == "-netdev" and f"id={GUEST_LINK_NET_ID}" in fields
+            ) or (
+                args[index] == "-device" and f"id={GUEST_LINK_DEVICE_ID}" in fields
+            )
+            if managed:
+                index += 2
+                continue
+        cleaned.append(args[index])
+        index += 1
+    return cleaned
+
+
+def ensure_guest_link_args(name: str) -> None:
+    vm = get_vm(name)
+    if vm["state"] == "running":
+        raise ManagerError("Stop the VM before enabling Reims Link for the first time.")
+    args = strip_guest_link_args(qemu_extra_args(vm["details"]))
+    helper = shlex.join([sys.executable, str(Path(__file__).resolve()), "--guest-link", valid_name(name)])
+    helper = helper.replace(",", ",,")
+    # QEMU starts this restricted helper only for connections from this VM's
+    # user-mode network. It is not a host TCP service and opens no LAN port.
+    args.extend([
+        "-netdev",
+        f"user,id={GUEST_LINK_NET_ID},net=10.0.4.0/24,guestfwd=tcp:{GUEST_LINK_IP}:{GUEST_LINK_PORT}-cmd:{helper}",
+        "-device",
+        f"virtio-net-pci,id={GUEST_LINK_DEVICE_ID},netdev={GUEST_LINK_NET_ID},mac={GUEST_LINK_MAC}",
+    ])
+    run_reims("set", name, "--extra-args", shlex.join(args))
+
+
+def guest_link_configured(details: dict[str, str]) -> bool:
+    args = qemu_extra_args(details)
+    return any(
+        option == "-netdev" and f"id={GUEST_LINK_NET_ID}" in qemu_option_fields(args[index + 1])
+        for index, option in enumerate(args[:-1])
+    )
 
 
 def checked_shared_folder(path: str) -> Path:
@@ -1323,20 +1376,28 @@ def do_action(name: str, action: str) -> str:
     name = valid_name(name)
     if action == "start":
         vm = get_vm(name)
+        if vm["state"] == "running":
+            if not guest_link_configured(vm["details"]):
+                raise ManagerError("Stop this VM and start it from Reims Manager once to enable Reims Link.")
+            return "Reims Link is ready in the running VM."
         folder = shared_folder_path(vm["details"])
         if folder:
             if not smbd_path():
                 raise ManagerError("This VM has a shared folder configured, but Samba's smbd is missing. Install it with `sudo apt install samba`, or remove the shared folder setting.")
             checked_shared_folder(folder)
+        ensure_guest_link_args(name)
         output = run_reims("start", name, timeout=180)
         firstboot = arm_firstboot_state(vm)
         mark_arm_firstboot_attempt(vm)
         if firstboot["pending"]:
             return (output + "\n" if output else "") + (
                 "macOS 27 first boot: after the VM resets or shows the APFS boot-object error, "
-                "stop it and choose Finish first-boot setup in Reims Manager, then start it again."
+                "stop it and choose Finish first-boot setup in Reims Manager, then start it again. "
+                f"Reims Link is available in macOS at {GUEST_LINK_IP}:{GUEST_LINK_PORT}."
             )
-        return output
+        return (output + "\n" if output else "") + (
+            f"Reims Link is available in macOS at {GUEST_LINK_IP}:{GUEST_LINK_PORT}."
+        )
     if action == "stop":
         result = run_reims("stop", name, timeout=120)
         release_vm_usb_state(name)
@@ -1364,6 +1425,35 @@ def gpu_list() -> list[dict]:
             number, label, device_id, detail = match.groups()
             items.append({"number": number, "label": f"{label} [{device_id}]", "detail": detail.strip()})
     return items
+
+
+def guest_link_dispatch(name: str, request: dict) -> dict:
+    """Handle the small, explicit request set exposed to the macOS companion."""
+    action = request.get("action")
+    vm = get_vm(name)
+    if vm["state"] != "running":
+        raise ManagerError("This VM is not running.")
+    if action == "status":
+        return {
+            "ok": True,
+            "vm": name,
+            "state": vm["state"],
+            "share_url": SHARE_URL if shared_folder_path(vm["details"]) else None,
+            "devices": list_usb_devices(name),
+            "capacity": usb_capacity(name),
+        }
+    if action in ("usb.attach", "usb.detach"):
+        device_id = request.get("id")
+        if not isinstance(device_id, str):
+            raise ManagerError("Choose a USB device first.")
+        message = usb_action(name, action.split(".", 1)[1], device_id)
+        return {
+            "ok": True,
+            "message": message,
+            "devices": list_usb_devices(name),
+            "capacity": usb_capacity(name),
+        }
+    raise ManagerError("That Reims Link action is not supported.")
 
 
 class AppServer(ThreadingHTTPServer):
@@ -1531,5 +1621,24 @@ def main() -> int:
     return 0
 
 
+def guest_link_main(name: str) -> int:
+    """QEMU guestfwd process entry point; supports only the guest link RPCs."""
+    try:
+        line = sys.stdin.buffer.readline(8193)
+        if not line or len(line) > 8192:
+            raise ManagerError("Request is missing or too large.")
+        request = json.loads(line.decode("utf-8"))
+        if not isinstance(request, dict):
+            raise ManagerError("Invalid request.")
+        reply = guest_link_dispatch(name, request)
+    except Exception as exc:
+        reply = {"ok": False, "error": str(exc) or "Could not complete the request."}
+    sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--guest-link":
+        raise SystemExit(guest_link_main(sys.argv[2]))
     raise SystemExit(main())

@@ -1,0 +1,51 @@
+name: Build Reims Link macOS app
+
+on:
+  push:
+    tags:
+      - '1.0.3-3'
+
+permissions:
+  contents: write
+
+jobs:
+  build-dmg:
+    runs-on: macos-14
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+
+      - name: Build universal macOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/Reims Link.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp macos/ReimsLink/Info.plist "$APP/Contents/Info.plist"
+          swiftc -O -target arm64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
+            macos/ReimsLink/ReimsLinkApp.swift -o "$RUNNER_TEMP/ReimsLink-arm64"
+          swiftc -O -target x86_64-apple-macos13.0 -framework SwiftUI -framework AppKit -framework Network \
+            macos/ReimsLink/ReimsLinkApp.swift -o "$RUNNER_TEMP/ReimsLink-x86_64"
+          lipo -create "$RUNNER_TEMP/ReimsLink-arm64" "$RUNNER_TEMP/ReimsLink-x86_64" \
+            -output "$APP/Contents/MacOS/ReimsLink"
+          ICONSET="$RUNNER_TEMP/ReimsLink.iconset"
+          mkdir -p "$ICONSET"
+          ICON="$GITHUB_WORKSPACE/assets/reims-manager-1024.png"
+          for size in 16 32 128 256 512; do
+            sips -s format png -z "$size" "$size" "$ICON" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -s format png -z "$double" "$double" "$ICON" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p "$RUNNER_TEMP/dmg-root"
+          cp -R "$APP" "$RUNNER_TEMP/dmg-root/"
+          ln -s /Applications "$RUNNER_TEMP/dmg-root/Applications"
+          cp macos/ReimsLink/INSTALL.txt "$RUNNER_TEMP/dmg-root/Read Me.txt"
+          hdiutil create -volname "Reims Link" -srcfolder "$RUNNER_TEMP/dmg-root" \
+            -ov -format UDZO "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg"
+
+      - name: Attach DMG to this prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg" --clobber --repo "$GITHUB_REPOSITORY"
