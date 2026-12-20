@@ -20,6 +20,8 @@ import sys
 import threading
 import time
 import uuid
+import base64
+import tempfile
 import urllib.error
 import urllib.request
 import webbrowser
@@ -35,8 +37,9 @@ CONFIG_DIR = HOME / ".config" / "reims-manager"
 USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
+SHARED_FOLDERS_FILE = CONFIG_DIR / "shared-folders.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.3-3"
+APP_VERSION = "1.0.3-4"
 APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
@@ -567,7 +570,7 @@ def ensure_guest_link_args(name: str) -> None:
     vm = get_vm(name)
     if vm["state"] == "running":
         raise ManagerError("Stop the VM before enabling Reims Link for the first time.")
-    args = strip_guest_link_args(qemu_extra_args(vm["details"]))
+    args = strip_guest_link_args(strip_shared_folder_args(qemu_extra_args(vm["details"])))
     helper = shlex.join([sys.executable, str(Path(__file__).resolve()), "--guest-link", valid_name(name)])
     helper = helper.replace(",", ",,")
     # QEMU starts this restricted helper only for connections from this VM's
@@ -606,11 +609,77 @@ def checked_shared_folder(path: str) -> Path:
 
 def shared_folder_status(name: str) -> dict:
     vm = get_vm(name)
-    return {
-        "path": shared_folder_path(vm["details"]) or "",
-        "smbd_available": bool(smbd_path()),
-        "url": SHARE_URL,
-    }
+    path = load_shared_folders().get(name, "") or shared_folder_path(vm["details"]) or ""
+    folder_available = False
+    message = "Choose a Linux folder to enable Reims Link file transfer."
+    if path:
+        try:
+            checked_shared_folder(path)
+            folder_available = True
+            message = "Ready. Transfer files in the Reims Link app on macOS."
+        except ManagerError as exc:
+            message = str(exc)
+    return {"path": path, "folder_available": folder_available, "message": message, "smbd_available": bool(smbd_path())}
+
+
+def packages_status() -> dict:
+    required = ["python3", "python3-gi", "gir1.2-gtk-3.0", "usbutils", "acl", "policykit-1", "udisks2"]
+    optional = {"samba": "Optional legacy SMB share support for VMs configured by older releases. Reims Link file transfer does not require it."}
+    def installed(package: str) -> bool:
+        try:
+            result = subprocess.run(["dpkg-query", "-W", "-f=${Status}", package], capture_output=True, text=True, timeout=5)
+            return result.returncode == 0 and result.stdout.strip() == "install ok installed"
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    tools = [{"name": "reims-ctl", "installed": Path(REIMS).is_file(), "description": "Required to manage VMs."}]
+    restore = shutil.which("reims-restore") or str(HOME / ".cargo" / "bin" / "reims-restore")
+    tools.append({"name": "reims-restore", "installed": Path(restore).is_file(), "description": "Needed only for the macOS 27 first-boot repair action."})
+    return {"required": [{"name": name, "installed": installed(name)} for name in required], "tools": tools, "optional": [{"name": name, "description": description, "installed": installed(name)} for name, description in optional.items()]}
+
+
+def load_shared_folders() -> dict[str, str]:
+    try:
+        saved = json.loads(SHARED_FOLDERS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {key: value for key, value in saved.items() if isinstance(key, str) and isinstance(value, str)} if isinstance(saved, dict) else {}
+
+
+def save_shared_folders(saved: dict[str, str]) -> None:
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = SHARED_FOLDERS_FILE.with_name(f".{SHARED_FOLDERS_FILE.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+        os.chmod(temp, 0o600)
+        os.replace(temp, SHARED_FOLDERS_FILE)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def share_root(name: str) -> Path:
+    path = load_shared_folders().get(name, "")
+    if not path:
+        vm = get_vm(name)
+        path = shared_folder_path(vm["details"]) or ""
+    if not path:
+        raise ManagerError("Choose a shared folder in Reims Manager on Linux first.")
+    return checked_shared_folder(path)
+
+
+def share_member(root: Path, relative: str, *, allow_missing: bool = False) -> Path:
+    if not isinstance(relative, str) or len(relative) > 1024 or "\\x00" in relative:
+        raise ManagerError("Invalid file path.")
+    rel = Path(relative)
+    if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
+        raise ManagerError("File path must stay inside the shared folder.")
+    candidate = root.joinpath(rel)
+    try:
+        resolved = candidate.resolve(strict=not allow_missing)
+    except OSError as exc:
+        raise ManagerError("That shared-folder item no longer exists.") from exc
+    if not resolved.is_relative_to(root):
+        raise ManagerError("File path must stay inside the shared folder.")
+    return resolved
 
 
 def configure_shared_folder(name: str, path: str) -> str:
@@ -620,19 +689,16 @@ def configure_shared_folder(name: str, path: str) -> str:
         raise ManagerError("Stop the VM before changing its shared folder.")
     args = strip_shared_folder_args(qemu_extra_args(vm["details"]))
     if path.strip():
-        if not smbd_path():
-            raise ManagerError("QEMU needs Samba's smbd to share a folder. Install it with `sudo apt install samba`, then try again.")
         folder = checked_shared_folder(path)
-        qemu_path = str(folder).replace(",", ",,")
-        args.extend([
-            "-netdev",
-            f"user,id={SHARE_NET_ID},ipv6=off,net=10.0.3.0/24,smb={qemu_path},smbserver=10.0.3.4",
-            "-device",
-            f"virtio-net-pci,id={SHARE_DEVICE_ID},netdev={SHARE_NET_ID},mac=52:54:00:52:4d:53",
-        ])
-        result = run_reims("set", name, "--extra-args", shlex.join(args))
-        return f"Shared folder saved. It will be available in macOS at {SHARE_URL} when the VM runs."
+        saved = load_shared_folders()
+        run_reims("set", name, "--extra-args", shlex.join(args))
+        saved[name] = str(folder)
+        save_shared_folders(saved)
+        return "Shared folder saved. Open Reims Link in macOS to transfer files."
+    saved = load_shared_folders()
     run_reims("set", name, "--extra-args", shlex.join(args))
+    saved.pop(name, None)
+    save_shared_folders(saved)
     return "Shared folder removed from this VM."
 
 
@@ -1380,11 +1446,13 @@ def do_action(name: str, action: str) -> str:
             if not guest_link_configured(vm["details"]):
                 raise ManagerError("Stop this VM and start it from Reims Manager once to enable Reims Link.")
             return "Reims Link is ready in the running VM."
-        folder = shared_folder_path(vm["details"])
+        folder = load_shared_folders().get(name) or shared_folder_path(vm["details"])
         if folder:
-            if not smbd_path():
-                raise ManagerError("This VM has a shared folder configured, but Samba's smbd is missing. Install it with `sudo apt install samba`, or remove the shared folder setting.")
             checked_shared_folder(folder)
+            saved_folders = load_shared_folders()
+            if name not in saved_folders:
+                saved_folders[name] = str(Path(folder).resolve())
+                save_shared_folders(saved_folders)
         ensure_guest_link_args(name)
         output = run_reims("start", name, timeout=180)
         firstboot = arm_firstboot_state(vm)
@@ -1434,11 +1502,14 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
     if vm["state"] != "running":
         raise ManagerError("This VM is not running.")
     if action == "status":
+        share = shared_folder_status(name)
         return {
             "ok": True,
             "vm": name,
             "state": vm["state"],
-            "share_url": SHARE_URL if shared_folder_path(vm["details"]) else None,
+            "share_url": None,
+            "share_available": share["folder_available"],
+            "share_message": share["message"],
             "devices": list_usb_devices(name),
             "capacity": usb_capacity(name),
         }
@@ -1453,6 +1524,77 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             "devices": list_usb_devices(name),
             "capacity": usb_capacity(name),
         }
+    if action == "file.list":
+        root = share_root(name)
+        relative = request.get("path", "")
+        folder = root if not relative else share_member(root, relative)
+        if not folder.is_dir():
+            raise ManagerError("Choose a folder to browse.")
+        entries = []
+        for item in sorted(folder.iterdir(), key=lambda value: (not value.is_dir(), value.name.casefold()))[:500]:
+            if item.is_symlink():
+                continue
+            entries.append({"name": item.name, "path": item.relative_to(root).as_posix(), "is_directory": item.is_dir(), "size": item.stat().st_size if item.is_file() else 0})
+        return {"ok": True, "entries": entries, "path": relative}
+    if action == "file.begin_upload":
+        root = share_root(name)
+        relative = request.get("path", "")
+        target = share_member(root, relative, allow_missing=True)
+        if target.exists() or not target.parent.is_dir():
+            raise ManagerError("Destination already exists or its parent folder is missing.")
+        upload_id = uuid.uuid4().hex
+        temp_path = target.parent / f".reims-upload-{upload_id}.part"
+        with temp_path.open("xb"):
+            pass
+        return {"ok": True, "upload_id": upload_id, "temp_path": temp_path.relative_to(root).as_posix()}
+    if action == "file.upload_chunk":
+        root = share_root(name)
+        temp_path = share_member(root, request.get("temp_path", ""))
+        upload_id = request.get("upload_id", "")
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id) or temp_path.name != f".reims-upload-{upload_id}.part":
+            raise ManagerError("Invalid upload handle.")
+        encoded = request.get("data", "")
+        if not isinstance(encoded, str) or len(encoded) > 5_600_000:
+            raise ManagerError("Upload chunk is too large.")
+        try:
+            chunk = base64.b64decode(encoded, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise ManagerError("Upload data is invalid.") from exc
+        if len(chunk) > 4 * 1024 * 1024:
+            raise ManagerError("Upload chunk is too large.")
+        with temp_path.open("ab") as stream:
+            stream.write(chunk)
+        return {"ok": True}
+    if action == "file.finish_upload":
+        root = share_root(name)
+        temp_path = share_member(root, request.get("temp_path", ""))
+        relative = request.get("path", "")
+        target = share_member(root, relative, allow_missing=True)
+        upload_id = request.get("upload_id", "")
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id) or temp_path.name != f".reims-upload-{upload_id}.part":
+            raise ManagerError("Invalid upload handle.")
+        if target.exists() or not temp_path.is_file() or temp_path.parent != target.parent:
+            raise ManagerError("Upload destination changed or already exists.")
+        os.link(temp_path, target)
+        temp_path.unlink()
+        return {"ok": True, "message": "File transferred to Linux."}
+    if action == "file.abort_upload":
+        root = share_root(name)
+        temp_path = share_member(root, request.get("temp_path", ""))
+        upload_id = request.get("upload_id", "")
+        if isinstance(upload_id, str) and re.fullmatch(r"[a-f0-9]{32}", upload_id) and temp_path.name == f".reims-upload-{upload_id}.part":
+            temp_path.unlink(missing_ok=True)
+        return {"ok": True}
+    if action == "file.read_chunk":
+        root = share_root(name)
+        file_path = share_member(root, request.get("path", ""))
+        offset = request.get("offset", 0)
+        if not file_path.is_file() or not isinstance(offset, int) or offset < 0:
+            raise ManagerError("Choose a valid file to download.")
+        with file_path.open("rb") as stream:
+            stream.seek(offset)
+            chunk = stream.read(4 * 1024 * 1024)
+        return {"ok": True, "data": base64.b64encode(chunk).decode("ascii"), "offset": offset, "size": file_path.stat().st_size, "done": offset + len(chunk) >= file_path.stat().st_size}
     raise ManagerError("That Reims Link action is not supported.")
 
 
@@ -1543,6 +1685,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, check_for_updates())
             elif parsed.path == "/api/shared-folder":
                 self._send(200, shared_folder_status(query.get("name", [""])[0]))
+            elif parsed.path == "/api/packages":
+                self._send(200, packages_status())
             elif parsed.path == "/api/usb":
                 name = query.get("name", [""])[0]
                 self._send(200, {"devices": list_usb_devices(name), "capacity": usb_capacity(name)})
@@ -1624,8 +1768,8 @@ def main() -> int:
 def guest_link_main(name: str) -> int:
     """QEMU guestfwd process entry point; supports only the guest link RPCs."""
     try:
-        line = sys.stdin.buffer.readline(8193)
-        if not line or len(line) > 8192:
+        line = sys.stdin.buffer.readline(8 * 1024 * 1024)
+        if not line or len(line) >= 8 * 1024 * 1024:
             raise ManagerError("Request is missing or too large.")
         request = json.loads(line.decode("utf-8"))
         if not isinstance(request, dict):

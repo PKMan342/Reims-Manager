@@ -1,13 +1,14 @@
-Reims Link 1.0.3-3
+Reims Link 1.0.3-4
 
 Install inside the macOS VM:
-1. In the VM, open Safari and visit https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-3
-2. Download and open Reims-Link-1.0.3-3.dmg.
+1. In the VM, open Safari and visit https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-4
+2. Download and open Reims-Link-1.0.3-4.dmg.
 3. Drag Reims Link to Applications, then launch it.
 4. If macOS blocks the first launch, Control-click the app, choose Open, and confirm.
 
-On Linux, keep Reims Manager installed. Start this VM from Reims Manager once to
-enable its private guest connection. For file transfer, choose a folder on the
-Shared folder page in Reims Manager; Reims Link opens that folder in Finder.
+On Linux, keep Reims Manager open and choose a folder on its Shared folder page.
+Start the VM from Reims Manager to enable its private guest connection. Reims
+Link browses that selected folder and lets you send files to Linux or save them
+from Linux to macOS. Samba is not required for this transfer.
 
 This prerelease is not notarized by Apple. Reims Link supports macOS 13 and newer.

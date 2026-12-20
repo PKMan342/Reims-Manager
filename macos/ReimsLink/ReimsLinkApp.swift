@@ -20,6 +20,13 @@ struct GuestLinkReply: Decodable {
     let vm: String?
     let state: String?
     let share_url: String?
+    let share_available: Bool?
+    let share_message: String?
+    let entries: [ShareEntry]?
+    let data: String?
+    let size: Int?
+    let done: Bool?
+    let upload_id: String?
     let devices: [GuestUSBDevice]?
     let capacity: Capacity?
     let message: String?
@@ -29,6 +36,14 @@ struct GuestLinkReply: Decodable {
         let used: Int
         let limit: Int
     }
+}
+
+struct ShareEntry: Decodable, Identifiable {
+    let name: String
+    let path: String
+    let is_directory: Bool
+    let size: Int
+    var id: String { path }
 }
 
 private final class LinkRequest: @unchecked Sendable {
@@ -70,7 +85,7 @@ private final class LinkRequest: @unchecked Sendable {
             guard let self else { return }
             if let error { self.finish(.failure(error)); return }
             if let data { self.received.append(data) }
-            if self.received.count > 65536 {
+            if self.received.count > 8 * 1024 * 1024 {
                 self.finish(.failure(LinkError.responseTooLarge)); return
             }
             if let newline = self.received.firstIndex(of: 10) {
@@ -111,9 +126,10 @@ private enum LinkError: LocalizedError {
 }
 
 private enum ReimsLinkClient {
-    static func request(_ action: String, id: String? = nil) async throws -> GuestLinkReply {
-        var object: [String: String] = ["action": action]
+    static func request(_ action: String, id: String? = nil, fields: [String: Any] = [:]) async throws -> GuestLinkReply {
+        var object: [String: Any] = ["action": action]
         if let id { object["id"] = id }
+        fields.forEach { object[$0.key] = $0.value }
         let data = try JSONSerialization.data(withJSONObject: object) + Data([10])
         let connection = NWConnection(host: linkHost, port: linkPort, using: .tcp)
         let response = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
@@ -131,6 +147,11 @@ private final class ReimsLinkModel: ObservableObject {
     @Published var devices: [GuestUSBDevice] = []
     @Published var capacity = GuestLinkReply.Capacity(used: 0, limit: 4)
     @Published var shareURL: String?
+    @Published var shareAvailable = false
+    @Published var shareMessage = "Choose a Linux folder in Reims Manager first."
+    @Published var shareEntries: [ShareEntry] = []
+    @Published var sharePath = ""
+    @Published var transferStatus: String?
     @Published var isConnected = false
     @Published var busyDevice: String?
     @Published var errorMessage: String?
@@ -143,6 +164,9 @@ private final class ReimsLinkModel: ObservableObject {
             devices = reply.devices ?? []
             if let newCapacity = reply.capacity { capacity = newCapacity }
             shareURL = reply.share_url
+            shareAvailable = reply.share_available ?? false
+            shareMessage = reply.share_message ?? "Choose a Linux folder in Reims Manager first."
+            if shareAvailable { await browseShare(path: sharePath) }
             isConnected = true
         } catch {
             let wasConnected = isConnected
@@ -171,6 +195,70 @@ private final class ReimsLinkModel: ObservableObject {
         }
         NSWorkspace.shared.open(url)
     }
+
+    func browseShare(path: String) async {
+        guard shareAvailable else { return }
+        do {
+            let reply = try await ReimsLinkClient.request("file.list", fields: ["path": path])
+            sharePath = path
+            shareEntries = reply.entries ?? []
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func uploadFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        let destination = sharePath.isEmpty ? file.lastPathComponent : "\(sharePath)/\(file.lastPathComponent)"
+        Task { await transferUpload(file, destination: destination) }
+    }
+
+    private func transferUpload(_ file: URL, destination: String) async {
+        var uploadHandle: (String, String)?
+        do {
+            let start = try await ReimsLinkClient.request("file.begin_upload", fields: ["path": destination])
+            guard let id = start.upload_id, let temp = start.temp_path else { throw LinkError.host("Linux did not create the upload handle.") }
+            uploadHandle = (id, temp)
+            let scoped = file.startAccessingSecurityScopedResource(); defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            let handle = try FileHandle(forReadingFrom: file); defer { try? handle.close() }
+            var offset = 0
+            while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty {
+                let reply = try await ReimsLinkClient.request("file.upload_chunk", fields: ["upload_id": id, "temp_path": temp, "data": chunk.base64EncodedString()])
+                _ = reply; offset += chunk.count; transferStatus = "Sending… \(offset / 1_048_576) MB"
+            }
+            let finish = try await ReimsLinkClient.request("file.finish_upload", fields: ["upload_id": id, "temp_path": temp, "path": destination])
+            uploadHandle = nil
+            transferStatus = finish.message ?? "File sent to Linux."
+            await browseShare(path: sharePath)
+        } catch {
+            if let uploadHandle {
+                _ = try? await ReimsLinkClient.request("file.abort_upload", fields: ["upload_id": uploadHandle.0, "temp_path": uploadHandle.1])
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func download(_ entry: ShareEntry) {
+        let panel = NSSavePanel(); panel.nameFieldStringValue = entry.name
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        Task {
+            do {
+                guard let output = FileHandle(forWritingAtPath: target.path) ?? createFileHandle(target) else { throw LinkError.host("Could not create the destination file.") }
+                defer { try? output.close() }
+                var offset = 0
+                while true {
+                    let reply = try await ReimsLinkClient.request("file.read_chunk", fields: ["path": entry.path, "offset": offset])
+                    guard let encoded = reply.data, let chunk = Data(base64Encoded: encoded) else { throw LinkError.host("Linux returned invalid file data.") }
+                    try output.write(contentsOf: chunk); offset += chunk.count
+                    transferStatus = "Receiving… \(offset / 1_048_576) MB"
+                    if reply.done == true { break }
+                }
+                transferStatus = "Saved \(entry.name) to macOS."
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func createFileHandle(_ url: URL) -> FileHandle? { FileManager.default.createFile(atPath: url.path, contents: nil) ? FileHandle(forWritingAtPath: url.path) : nil }
 }
 
 @main
@@ -258,18 +346,24 @@ private struct ReimsLinkWindow: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Linux file transfer", systemImage: "folder.badge.arrow.down")
                 .font(.system(size: 16, weight: .semibold))
-            Text("Open the shared folder to move files between macOS and Linux. Drag files in either direction in Finder.")
+            Text(model.shareMessage)
                 .font(.system(size: 13)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action: model.openSharedFolder) {
-                Label("Open Linux shared folder", systemImage: "arrow.left.arrow.right")
-                    .frame(maxWidth: .infinity)
+            HStack {
+                Button { model.uploadFile() } label: { Label("Send file to Linux", systemImage: "arrow.up.doc") }
+                Button { Task { await model.browseShare(path: "") } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             }
-            .buttonStyle(.borderedProminent).tint(Color(red: 0.20, green: 0.48, blue: 0.98))
-            if model.shareURL == nil {
-                Text("Set a shared folder for this VM in Reims Manager on Linux first.")
-                    .font(.system(size: 12)).foregroundStyle(.orange)
+            .buttonStyle(.borderedProminent).tint(Color(red: 0.20, green: 0.48, blue: 0.98)).disabled(!model.shareAvailable)
+            if !model.sharePath.isEmpty {
+                Button("← Parent folder") { let parent = (model.sharePath as NSString).deletingLastPathComponent; Task { await model.browseShare(path: parent) } }.buttonStyle(.bordered)
             }
+            if let status = model.transferStatus { Text(status).font(.system(size: 12)).foregroundStyle(.secondary) }
+            ScrollView { VStack(spacing: 6) { ForEach(model.shareEntries) { entry in
+                HStack { Image(systemName: entry.is_directory ? "folder.fill" : "doc"); Text(entry.name).lineLimit(1); Spacer();
+                    if entry.is_directory { Button("Open") { Task { await model.browseShare(path: entry.path) } }.buttonStyle(.bordered).controlSize(.small) }
+                    else { Button("Save to Mac") { model.download(entry) }.buttonStyle(.bordered).controlSize(.small) }
+                }.padding(7).background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+            } } }.frame(maxHeight: 210)
         }
         .padding(16)
         .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
@@ -338,7 +432,7 @@ private struct ReimsLinkWindow: View {
             Text(model.isConnected ? "Private connection to Reims Manager" : "Keep Reims Manager open on Linux and start this VM there")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer()
-            Text("Reims Link 1.0.3-3").font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text("Reims Link 1.0.3-4").font(.system(size: 10)).foregroundStyle(.tertiary)
         }
     }
 }

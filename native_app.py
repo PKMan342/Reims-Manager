@@ -179,6 +179,7 @@ class ReimsManager(Gtk.Application):
         self.stack.add_titled(self.build_create_vm_page(), "create-vm", "Create macOS VM")
         self.stack.add_titled(self.build_settings_page(), "settings", "VM settings")
         self.stack.add_titled(self.build_shared_folder_page(), "share", "Shared folder")
+        self.stack.add_titled(self.build_packages_page(), "packages", "Packages")
         self.stack.add_titled(self.build_updates_page(), "updates", "Updates")
         self.stack.add_titled(self.build_usb_page(), "usb", "USB devices")
         self.stack.add_titled(self.build_logs_page(), "logs", "Logs")
@@ -773,7 +774,7 @@ class ReimsManager(Gtk.Application):
         page.pack_start(heading, False, False, 0)
 
         explanation = Gtk.Label(
-            label="The selected folder is writable from the guest while this VM runs. QEMU exposes it only on a private virtual network; it is not shared to your local network. Stop the VM before changing the folder.",
+            label="Choose a Linux folder, then browse and transfer files in Reims Link inside macOS. Transfers use the private VM connection and do not need Samba. Stop the VM before changing the folder.",
             xalign=0,
         )
         explanation.set_line_wrap(True)
@@ -800,25 +801,60 @@ class ReimsManager(Gtk.Application):
             control.set_sensitive(False)
 
         self.share_connect_label = Gtk.Label(
-            label=f"In macOS, open Finder → Go → Connect to Server and enter {backend.SHARE_URL}.",
+            label="Install and open Reims Link in the macOS VM to browse, send, and save files in the selected Linux folder.",
             xalign=0,
         )
         self.share_connect_label.set_line_wrap(True)
         page.pack_start(self.share_connect_label, False, False, 0)
 
         companion_info = Gtk.Label(
-            label="Reims Link for macOS provides in-VM USB controls and a one-click link to this shared folder, so you can work without switching out of a full-screen VM.",
+            label="Reims Link for macOS provides in-VM USB controls and file transfer, so you can work without switching out of a full-screen VM.",
             xalign=0,
         )
         companion_info.set_line_wrap(True)
         page.pack_start(companion_info, False, False, 0)
         companion_link = Gtk.LinkButton.new_with_label(
-            "https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-3",
+            "https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-4",
             "Reims Link DMG and setup instructions",
         )
         companion_link.set_halign(Gtk.Align.START)
         page.pack_start(companion_link, False, False, 0)
         return page
+
+    def build_packages_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        page.set_border_width(14)
+        title = Gtk.Label(label="Packages", xalign=0)
+        title.get_style_context().add_class("page-title")
+        page.pack_start(title, False, False, 0)
+        intro = Gtk.Label(label="See which Linux packages Reims Manager needs and which ones add optional features. This page only checks status; it never installs or removes packages.", xalign=0)
+        intro.set_line_wrap(True)
+        page.pack_start(intro, False, False, 0)
+        self.packages_status_label = Gtk.Label(label="Checking package status…", xalign=0)
+        self.packages_status_label.set_selectable(True)
+        self.packages_status_label.set_line_wrap(True)
+        page.pack_start(self.packages_status_label, False, False, 0)
+        refresh = Gtk.Button(label="Refresh package status")
+        refresh.set_halign(Gtk.Align.START)
+        refresh.connect("clicked", lambda *_: self.refresh_packages())
+        page.pack_start(refresh, False, False, 0)
+        command = Gtk.Label(label="Optional Samba install command: sudo apt install samba", xalign=0)
+        command.set_selectable(True)
+        page.pack_start(command, False, False, 0)
+        self.refresh_packages()
+        return page
+
+    def refresh_packages(self):
+        if not hasattr(self, "packages_status_label"):
+            return
+        try:
+            status = backend.packages_status()
+            lines = ["Required for Reims Manager:"] + [f"{'✓' if item['installed'] else 'Missing'}  {item['name']}" for item in status["required"]]
+            lines += ["", "Reims tools:"] + [f"{'✓' if item['installed'] else 'Missing'}  {item['name']} — {item['description']}" for item in status["tools"]]
+            lines += ["", "Optional packages:"] + [f"{'✓ Installed' if item['installed'] else 'Not installed'}  {item['name']} — {item['description']}" for item in status["optional"]]
+            self.packages_status_label.set_text("\n".join(lines))
+        except Exception as exc:
+            self.packages_status_label.set_text(f"Could not read package status: {exc}")
 
     def choose_shared_folder(self, *_):
         dialog = Gtk.FileChooserDialog(
@@ -856,22 +892,14 @@ class ReimsManager(Gtk.Application):
 
     def show_shared_folder(self, details):
         try:
-            path = backend.shared_folder_path(details)
+            name = self.selected_vm()
+            summary = backend.shared_folder_status(name) if name else {"path": "", "message": "Select a VM first."}
         except backend.ManagerError as exc:
             self.share_path_label.set_text("Could not read the saved share setting.")
             self.share_status_label.set_text(str(exc))
             return
-        self.share_path_label.set_text(path or "No folder selected")
-        if path and not backend.smbd_path():
-            self.share_status_label.set_text(
-                "Samba is needed for QEMU folder sharing. Install it with `sudo apt install samba`; Reims Manager will not install it."
-            )
-        elif path:
-            self.share_status_label.set_text("Ready. The guest gets read and write access while the VM is running.")
-        else:
-            self.share_status_label.set_text(
-                "Requires Samba's smbd on the Linux host. Choose a folder to make it available in Finder."
-            )
+        self.share_path_label.set_text(summary["path"] or "No folder selected")
+        self.share_status_label.set_text(summary["message"])
 
     def add_setting_row(self, grid, row, title, control):
         label = Gtk.Label(label=title, xalign=0)

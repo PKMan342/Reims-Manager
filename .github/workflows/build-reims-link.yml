@@ -3,13 +3,13 @@ name: Build Reims Link macOS app
 on:
   push:
     tags:
-      - '1.0.3-3'
+      - '1.0.3-4'
   workflow_dispatch:
     inputs:
       release_tag:
         description: Existing prerelease tag to upload the DMG to
         required: true
-        default: '1.0.3-3'
+        default: '1.0.3-4'
 
 permissions:
   contents: write
@@ -49,10 +49,10 @@ jobs:
           ln -s /Applications "$RUNNER_TEMP/dmg-root/Applications"
           cp macos/ReimsLink/INSTALL.txt "$RUNNER_TEMP/dmg-root/Read Me.txt"
           hdiutil create -volname "Reims Link" -srcfolder "$RUNNER_TEMP/dmg-root" \
-            -ov -format UDZO "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg"
+            -ov -format UDZO "$RUNNER_TEMP/Reims-Link-1.0.3-4.dmg"
 
       - name: Attach DMG to this prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/Reims-Link-1.0.3-3.dmg" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/Reims-Link-1.0.3-4.dmg" --clobber --repo "$GITHUB_REPOSITORY"

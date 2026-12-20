@@ -1,3 +1,13 @@
+reims-manager (1.0.3-4) unstable; urgency=medium
+
+  * Replace legacy SMB folder sharing for new Reims Link connections with
+    selected-folder file browsing and chunked upload/download operations.
+  * Add read-only required and optional package status to both interfaces.
+  * Improve shared-folder validation, transfer feedback, and update companion
+    installation links and release metadata.
+
+ -- phuf2012 <245987108+users.noreply.github.com>  Sun, 20 Dec 2026 13:13:00 -0600
+
 reims-manager (1.0.3-3) unstable; urgency=medium
 
   * Add Reims Link, a universal macOS companion app for in-VM Linux USB
@@ -126,3 +136,12 @@ reims-manager (1.0-1) unstable; urgency=low
   * First public release for Linux desktop systems.
 
  -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Sat, 14 Nov 2026 10:00:00 -0600
+reims-manager (1.0.3-4) unstable; urgency=medium
+
+  * Replace legacy SMB folder sharing for new Reims Link connections with
+    selected-folder file browsing and chunked upload/download operations.
+  * Add read-only required and optional package status to both interfaces.
+  * Improve shared-folder validation, transfer feedback, and update companion
+    installation links and release metadata.
+
+ -- phuf2012 <245987108+users.noreply.github.com>  Sun, 20 Dec 2026 13:13:00 -0600
