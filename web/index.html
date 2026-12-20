@@ -431,9 +431,7 @@
       try {
         const data = await request('shared-folder?name=' + encodeURIComponent(selected));
         document.getElementById('shared-folder-path').value = data.path || '';
-        status.textContent = !data.smbd_available
-          ? 'Samba is required. Install it with `sudo apt install samba`; Reims Manager will not install it.'
-          : (data.path ? 'Ready. The guest has read and write access while running.' : 'No folder is shared with this VM yet.');
+        status.textContent = data.message || 'Shared-folder status unavailable.';
       } catch (error) { status.textContent = error.message; }
     }
     function showUpdateResult(result) {

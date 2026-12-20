@@ -14,6 +14,10 @@ This stable release consolidates the 1.0.2 pre-release improvements and fixes VM
 
 Reims vGPU must be installed separately. Apple Watch pairing, macOS 27 VM creation, and distribution update-manager feeds are not included.
 
+## Reims Manager 1.0.2.1 — Stable maintenance update
+
+This patch release stays on the 1.0.2 stable feature set. It improves shared-folder status messages and makes the QEMU Samba helper available when Reims Manager is started from a desktop launcher. It contains no pre-release features.
+
 ## Reims Manager 1.0.2 RC 1 — Pre-Release
 
 - Replace the native tab strip with a custom Reims Manager sidebar and dark application shell, with more legible disabled actions and clearer VM status.

@@ -101,7 +101,7 @@ class ReimsManager(Gtk.Application):
         self.window.set_size_request(760, 520)
         self.header = Gtk.HeaderBar()
         self.header.set_title("Reims Manager")
-        self.header.set_subtitle(f"Release candidate · {backend.APP_VERSION}")
+        self.header.set_subtitle(f"Stable release · {backend.APP_VERSION}")
         self.header.set_show_close_button(True)
         self.window.set_titlebar(self.header)
 
@@ -464,22 +464,14 @@ class ReimsManager(Gtk.Application):
 
     def show_shared_folder(self, details):
         try:
-            path = backend.shared_folder_path(details)
+            summary = backend.shared_folder_summary(details)
         except backend.ManagerError as exc:
             self.share_path_label.set_text("Could not read the saved share setting.")
             self.share_status_label.set_text(str(exc))
             return
+        path = summary["path"]
         self.share_path_label.set_text(path or "No folder selected")
-        if path and not backend.smbd_path():
-            self.share_status_label.set_text(
-                "Samba is needed for QEMU folder sharing. Install it with `sudo apt install samba`; Reims Manager will not install it."
-            )
-        elif path:
-            self.share_status_label.set_text("Ready. The guest gets read and write access while the VM is running.")
-        else:
-            self.share_status_label.set_text(
-                "Requires Samba's smbd on the Linux host. Choose a folder to make it available in Finder."
-            )
+        self.share_status_label.set_text(summary["message"])
 
     def add_setting_row(self, grid, row, title, control):
         label = Gtk.Label(label=title, xalign=0)

@@ -1,3 +1,13 @@
+reims-manager (1.0.2.1) stable; urgency=medium
+
+  * Improve shared-folder diagnostics so Samba availability, missing folders,
+    and ready shares are explained consistently in both interfaces.
+  * Make desktop-launched Reims commands inherit the Samba daemon directory,
+    avoiding PATH differences when QEMU starts an SMB share.
+  * Keep this maintenance update on the 1.0.2 stable feature set.
+
+ -- phuf2012 <245987108+users.noreply.github.com>  Sun, 20 Dec 2026 13:13:00 -0600
+
 reims-manager (1.0.2-7) unstable; urgency=medium
 
   * Release the 1.0.2 feature set as stable with the settings command matched
@@ -104,3 +114,12 @@ reims-manager (1.0-1) unstable; urgency=low
   * First public release for Linux desktop systems.
 
  -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Sat, 14 Nov 2026 10:00:00 -0600
+reims-manager (1.0.2.1) stable; urgency=medium
+
+  * Improve shared-folder diagnostics so Samba availability, missing folders,
+    and ready shares are explained consistently in both interfaces.
+  * Make desktop-launched Reims commands inherit the Samba daemon directory,
+    avoiding PATH differences when QEMU starts an SMB share.
+  * Keep this maintenance update on the 1.0.2 stable feature set.
+
+ -- phuf2012 <245987108+users.noreply.github.com>  Sun, 20 Dec 2026 13:13:00 -0600

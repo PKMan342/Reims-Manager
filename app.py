@@ -35,10 +35,10 @@ USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.2.1"
 APP_PRERELEASE = False
 APP_PACKAGE_FORMAT = "deb"
-GITHUB_RELEASES_URL = "https://api.github.com/repos/phuf2012/Reims-Manager/releases?per_page=100"
+GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
 USB_PASSTHROUGH_LIMIT = 4
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -176,7 +176,13 @@ def run_reims(*args: str, timeout: int = 120) -> str:
     if not Path(REIMS).is_file():
         raise ManagerError("reims-ctl was not found. Install Reims first, then reopen this app.")
     env = os.environ.copy()
-    env["PATH"] = f"{HOME / '.cargo' / 'bin'}:{env.get('PATH', '')}"
+    path_parts = [str(HOME / ".cargo" / "bin")]
+    smbd = smbd_path()
+    if smbd:
+        path_parts.append(str(Path(smbd).parent))
+    if env.get("PATH"):
+        path_parts.append(env["PATH"])
+    env["PATH"] = os.pathsep.join(path_parts)
     try:
         result = subprocess.run(
             [REIMS, *args],
@@ -325,13 +331,33 @@ def checked_shared_folder(path: str) -> Path:
     return folder
 
 
-def shared_folder_status(name: str) -> dict:
-    vm = get_vm(name)
+def shared_folder_summary(details: dict[str, str]) -> dict:
+    path = shared_folder_path(details) or ""
+    smbd = smbd_path()
+    message = "No folder is shared with this VM yet. Choose a folder to configure QEMU SMB sharing."
+    folder_available = False
+    if not smbd:
+        message = "Samba's smbd is not installed. Install the optional samba package to enable this QEMU shared folder."
+    elif path:
+        try:
+            checked_shared_folder(path)
+        except ManagerError as exc:
+            message = str(exc)
+        else:
+            message = "Ready. Start the VM, then open smb://10.0.3.4/qemu in macOS Finder."
+            folder_available = True
     return {
-        "path": shared_folder_path(vm["details"]) or "",
-        "smbd_available": bool(smbd_path()),
+        "path": path,
+        "smbd_available": bool(smbd),
+        "smbd_path": smbd,
+        "folder_available": folder_available,
+        "message": message,
         "url": SHARE_URL,
     }
+
+
+def shared_folder_status(name: str) -> dict:
+    return shared_folder_summary(get_vm(name)["details"])
 
 
 def configure_shared_folder(name: str, path: str) -> str:
