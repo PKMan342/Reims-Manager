@@ -27,6 +27,7 @@ struct GuestLinkReply: Decodable {
     let size: Int?
     let done: Bool?
     let upload_id: String?
+    let temp_path: String?
     let devices: [GuestUSBDevice]?
     let capacity: Capacity?
     let message: String?
