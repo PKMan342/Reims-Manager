@@ -33,15 +33,19 @@ from urllib.parse import parse_qs, urlparse
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 HOME = Path.home()
-CONFIG_DIR = HOME / ".config" / "reims-manager"
+WINDOWS_HOST = platform.system() == "Windows"
+CONFIG_DIR = (
+    Path(os.environ.get("APPDATA", str(HOME / "AppData" / "Roaming"))) / "ReimsManager"
+    if WINDOWS_HOST else HOME / ".config" / "reims-manager"
+)
 USB_STATE_FILE = CONFIG_DIR / "usb-devices.json"
 USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 SHARED_FOLDERS_FILE = CONFIG_DIR / "shared-folders.json"
-REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / "reims-ctl")
-APP_VERSION = "1.0.3-4"
-APP_PRERELEASE = True
-APP_PACKAGE_FORMAT = "deb"
+REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / ("reims-ctl.exe" if WINDOWS_HOST else "reims-ctl"))
+APP_VERSION = "1.0.3"
+APP_PRERELEASE = False
+APP_PACKAGE_FORMAT = "zip" if WINDOWS_HOST else "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
 USB_PASSTHROUGH_LIMIT = 4
@@ -157,7 +161,7 @@ def check_for_updates() -> dict:
     assets = latest.get("assets", [])
     if not isinstance(assets, list):
         assets = []
-    asset_suffix = {"deb": ".deb", "rpm": ".rpm", "appimage": ".appimage"}.get(APP_PACKAGE_FORMAT)
+    asset_suffix = {"deb": ".deb", "rpm": ".rpm", "appimage": ".appimage", "zip": ".zip"}.get(APP_PACKAGE_FORMAT)
     package_asset = next(
         (asset for asset in assets if asset_suffix and isinstance(asset, dict)
          and str(asset.get("name", "")).lower().endswith(asset_suffix)),
@@ -190,7 +194,8 @@ def run_reims(*args: str, timeout: int = 120) -> str:
     if not Path(REIMS).is_file():
         raise ManagerError("reims-ctl was not found. Install Reims first, then reopen this app.")
     env = os.environ.copy()
-    env["PATH"] = f"{HOME / '.cargo' / 'bin'}:{env.get('PATH', '')}"
+    cargo_bin = str(HOME / ".cargo" / "bin")
+    env["PATH"] = os.pathsep.join(part for part in (cargo_bin, env.get("PATH", "")) if part)
     try:
         result = subprocess.run(
             [REIMS, *args],
@@ -199,6 +204,7 @@ def run_reims(*args: str, timeout: int = 120) -> str:
             text=True,
             timeout=timeout,
             env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS_HOST else 0,
         )
     except subprocess.TimeoutExpired as exc:
         raise ManagerError(f"Reims command timed out after {timeout} seconds.") from exc
@@ -280,7 +286,7 @@ def list_vms() -> list[dict]:
     return result
 
 
-def host_resources() -> dict:
+def host_resources(storage_dir: str | None = None) -> dict:
     """Return safe defaults and host capacity for the VM creation form."""
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
@@ -288,10 +294,30 @@ def host_resources() -> dict:
         total_memory = max(1, int(page_size * pages / (1024 ** 3)))
     except (OSError, ValueError, AttributeError):
         total_memory = 16
+        if WINDOWS_HOST:
+            try:
+                import ctypes
+
+                class MemoryStatus(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                status = MemoryStatus()
+                status.dwLength = ctypes.sizeof(status)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                    total_memory = max(1, int(status.ullTotalPhys / (1024 ** 3)))
+            except (AttributeError, OSError):
+                pass
     cpu_count = max(1, os.cpu_count() or 4)
     max_memory = min(16, max(4, total_memory - 4))
     data_home = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local" / "share")))
-    vm_root = data_home / "reims-ctl" / "vms"
+    default_vm_root = data_home / "reims-ctl" / "vms"
+    vm_root = Path(storage_dir).expanduser() if storage_dir else default_vm_root
     disk_path = vm_root
     while not disk_path.exists() and disk_path != disk_path.parent:
         disk_path = disk_path.parent
@@ -305,6 +331,7 @@ def host_resources() -> dict:
         "max_vm_memory_gb": max_memory,
         "free_disk_gb": free_disk,
         "vm_directory": str(vm_root),
+        "default_vm_directory": str(default_vm_root),
     }
 
 
@@ -324,7 +351,25 @@ def create_vm(payload: dict) -> str:
         displays = int(payload.get("displays", 1))
     except (TypeError, ValueError) as exc:
         raise ManagerError("CPU, memory, display, and disk values must be numbers.") from exc
-    resources = host_resources()
+    requested_storage = str(payload.get("storage_dir", "")).strip()
+    default_root = Path(host_resources()["default_vm_directory"])
+    try:
+        storage_root = Path(requested_storage).expanduser().resolve() if requested_storage else default_root.resolve()
+    except OSError as exc:
+        raise ManagerError("Choose a storage folder that exists or whose parent folder exists.") from exc
+    if any(ord(character) < 32 for character in str(storage_root)):
+        raise ManagerError("Storage folder paths cannot contain control characters.")
+    if storage_root.exists() and not storage_root.is_dir():
+        raise ManagerError("Choose a folder for VM storage, not a file.")
+    writable_parent = storage_root
+    while not writable_parent.exists() and writable_parent != writable_parent.parent:
+        writable_parent = writable_parent.parent
+    if not writable_parent.exists() or not writable_parent.is_dir() or not os.access(writable_parent, os.W_OK | os.X_OK):
+        raise ManagerError("The VM storage folder or its parent must exist and be writable by your account.")
+    vm_directory = storage_root / name
+    if vm_directory.exists():
+        raise ManagerError(f"A VM folder already exists at {vm_directory}. Choose another name or storage folder.")
+    resources = host_resources(str(storage_root))
     if cpus < 1 or cpus > resources["cpus"]:
         raise ManagerError(f"Choose between 1 and {resources['cpus']} CPU cores.")
     if memory not in (4, 8, 12, 16) or memory > resources["max_vm_memory_gb"]:
@@ -380,6 +425,7 @@ def create_vm(payload: dict) -> str:
             raise ManagerError("macOS 27 uses Reims vGPU with one display in this release.")
 
     args = ["create", "--name", name]
+    args.extend(["--dir", str(vm_directory)])
     if arm_macos:
         # macOS 27 is Apple-silicon ARM64. Reims restores an ARM guest from an
         # IPSW; on x86-64 Linux QEMU TCG translates the guest instructions at
@@ -415,6 +461,7 @@ def create_vm(payload: dict) -> str:
         existing = {vm["name"].casefold() for vm in list_vms()}
         if name.casefold() in existing:
             raise ManagerError(f"A VM named '{name}' already exists. Choose another name.")
+        storage_root.mkdir(parents=True, exist_ok=True)
         output = run_reims(*args, timeout=3600)
     if arm_macos:
         return (output + "\n" if output else "") + (
@@ -570,8 +617,19 @@ def ensure_guest_link_args(name: str) -> None:
     vm = get_vm(name)
     if vm["state"] == "running":
         raise ManagerError("Stop the VM before enabling Reims Link for the first time.")
-    args = strip_guest_link_args(strip_shared_folder_args(qemu_extra_args(vm["details"])))
-    helper = shlex.join([sys.executable, str(Path(__file__).resolve()), "--guest-link", valid_name(name)])
+    args = strip_guest_link_args(qemu_extra_args(vm["details"]))
+    helper_args = (
+        [str(Path(sys.executable).with_name("ReimsManagerLink.exe")), "--guest-link", valid_name(name)]
+        if WINDOWS_HOST and getattr(sys, "frozen", False) and Path(sys.executable).with_name("ReimsManagerLink.exe").is_file()
+        else [sys.executable, "--guest-link", valid_name(name)]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, str(Path(__file__).resolve()), "--guest-link", valid_name(name)]
+    )
+    if WINDOWS_HOST:
+        helper_args[0] = helper_args[0].replace("\\", "/")
+        helper = subprocess.list2cmdline(helper_args)
+    else:
+        helper = shlex.join(helper_args)
     helper = helper.replace(",", ",,")
     # QEMU starts this restricted helper only for connections from this VM's
     # user-mode network. It is not a host TCP service and opens no LAN port.
@@ -611,15 +669,25 @@ def shared_folder_status(name: str) -> dict:
     vm = get_vm(name)
     path = load_shared_folders().get(name, "") or shared_folder_path(vm["details"]) or ""
     folder_available = False
-    message = "Choose a Linux folder to enable Reims Link file transfer."
+    message = "Choose a host folder to enable Reims Link file transfer."
     if path:
         try:
             checked_shared_folder(path)
             folder_available = True
-            message = "Ready. Transfer files in the Reims Link app on macOS."
+            message = (
+                "Ready. Open the share from Reims Link in macOS Finder."
+                if smbd_path() else
+                "Ready. Browse and transfer files in Reims Link inside macOS."
+            )
         except ManagerError as exc:
             message = str(exc)
-    return {"path": path, "folder_available": folder_available, "message": message, "smbd_available": bool(smbd_path())}
+    return {
+        "path": path,
+        "folder_available": folder_available,
+        "message": message,
+        "smbd_available": bool(smbd_path()),
+        "share_url": SHARE_URL if folder_available and smbd_path() else None,
+    }
 
 
 def packages_status() -> dict:
@@ -691,10 +759,20 @@ def configure_shared_folder(name: str, path: str) -> str:
     if path.strip():
         folder = checked_shared_folder(path)
         saved = load_shared_folders()
+        if smbd_path():
+            qemu_path = str(folder).replace(",", ",,")
+            args.extend([
+                "-netdev",
+                f"user,id={SHARE_NET_ID},ipv6=off,net=10.0.3.0/24,smb={qemu_path},smbserver=10.0.3.4",
+                "-device",
+                f"virtio-net-pci,id={SHARE_DEVICE_ID},netdev={SHARE_NET_ID},mac=52:54:00:52:4d:53",
+            ])
         run_reims("set", name, "--extra-args", shlex.join(args))
         saved[name] = str(folder)
         save_shared_folders(saved)
-        return "Shared folder saved. Open Reims Link in macOS to transfer files."
+        if smbd_path():
+            return f"Shared folder saved. Start the VM, then open {SHARE_URL} from Reims Link to mount it in Finder."
+        return "Shared folder saved. Browse and transfer its files in Reims Link inside macOS."
     saved = load_shared_folders()
     run_reims("set", name, "--extra-args", shlex.join(args))
     saved.pop(name, None)
@@ -793,6 +871,8 @@ def restore_usbmuxd_if_needed(name: str, attached: dict) -> bool:
 
 
 def list_usb_devices(name: str) -> list[dict]:
+    if WINDOWS_HOST:
+        return []
     vm = get_vm(name)
     state = read_usb_state().get(name, {})
     if vm["state"] != "running" and state:
@@ -988,6 +1068,8 @@ def qmp_hmp(qmp: QMP, command: str) -> str:
 
 
 def usb_diagnostics(name: str) -> dict:
+    if WINDOWS_HOST:
+        raise ManagerError("USB diagnostics are available on Linux hosts only in this release.")
     vm = get_vm(name)
     if vm["state"] != "running":
         raise ManagerError("Start the VM before checking its USB bus.")
@@ -1244,6 +1326,8 @@ def grant_temporary_usb_access(device: dict, path: Path) -> None:
 
 
 def usb_action(name: str, action: str, device_id: str) -> str:
+    if WINDOWS_HOST:
+        raise ManagerError("USB passthrough is not available in the Windows host build yet. VM keyboard and mouse work normally.")
     # QMP hotplug and the on-disk attachment record must be updated as one
     # operation. Serializing clicks avoids two requests attaching the same node.
     if not USB_ACTION_LOCK.acquire(blocking=False):
@@ -1399,10 +1483,11 @@ def apply_settings(name: str, payload: dict) -> str:
         memory = int(payload.get("memory", 16))
     except (TypeError, ValueError) as exc:
         raise ManagerError("CPU and memory values must be numbers.") from exc
-    if cpus not in (1, 2, 3, 4):
-        raise ManagerError("Choose between 1 and 4 CPU cores.")
-    if memory not in (4, 8, 12, 16):
-        raise ManagerError("Choose 4, 8, 12, or 16 GB of RAM.")
+    resources = host_resources()
+    if cpus < 1 or cpus > resources["cpus"]:
+        raise ManagerError(f"Choose between 1 and {resources['cpus']} CPU cores.")
+    if memory not in (4, 8, 12, 16) or memory > resources["max_vm_memory_gb"]:
+        raise ManagerError(f"Choose 4, 8, 12, or 16 GB of RAM, up to {resources['max_vm_memory_gb']} GB for this host.")
     resolution = payload.get("resolution", "host")
     if resolution not in ("host", "1920x1080", "1600x900", "1280x800", "1280x720"):
         raise ManagerError("Choose a supported resolution.")
@@ -1453,6 +1538,8 @@ def do_action(name: str, action: str) -> str:
             if name not in saved_folders:
                 saved_folders[name] = str(Path(folder).resolve())
                 save_shared_folders(saved_folders)
+            if smbd_path() and not shared_folder_path(vm["details"]):
+                configure_shared_folder(name, folder)
         ensure_guest_link_args(name)
         output = run_reims("start", name, timeout=180)
         firstboot = arm_firstboot_state(vm)
@@ -1480,7 +1567,8 @@ def do_action(name: str, action: str) -> str:
 def release_vm_usb_state(name: str) -> None:
     state = read_usb_state()
     attached = state.pop(name, {})
-    restore_usbmuxd_if_needed(name, attached)
+    if not WINDOWS_HOST:
+        restore_usbmuxd_if_needed(name, attached)
     write_usb_state(state)
 
 
@@ -1507,7 +1595,7 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             "ok": True,
             "vm": name,
             "state": vm["state"],
-            "share_url": None,
+            "share_url": share.get("share_url"),
             "share_available": share["folder_available"],
             "share_message": share["message"],
             "devices": list_usb_devices(name),

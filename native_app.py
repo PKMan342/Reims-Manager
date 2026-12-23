@@ -263,9 +263,18 @@ class ReimsManager(Gtk.Application):
         self.create_disk.set_active_id("128")
         self._add_create_row(grid, 5, "Storage", self.create_disk)
 
+        self.create_storage_dir = Gtk.Entry()
+        self.create_storage_dir.set_text(backend.host_resources()["default_vm_directory"])
+        storage_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        storage_box.pack_start(self.create_storage_dir, True, True, 0)
+        browse_storage = Gtk.Button(label="Browse…")
+        browse_storage.connect("clicked", self.choose_storage_directory)
+        storage_box.pack_start(browse_storage, False, False, 0)
+        self._add_create_row(grid, 6, "VM storage folder", storage_box)
+
         self.create_gpu = Gtk.ComboBoxText()
         self.create_gpu.append("auto", "Auto select (recommended)")
-        self._add_create_row(grid, 6, "Host GPU", self.create_gpu)
+        self._add_create_row(grid, 7, "Host GPU", self.create_gpu)
 
         self.create_resources = Gtk.Label(label="Checking host memory and free storage…", xalign=0)
         self.create_resources.set_line_wrap(True)
@@ -273,7 +282,7 @@ class ReimsManager(Gtk.Application):
         form.pack_start(self.create_resources, False, False, 0)
 
         storage_note = Gtk.Label(
-            label="The virtual disk grows as macOS uses it, up to the size you choose. Keep free space on Linux so the host disk cannot fill up.",
+            label="The virtual disk grows as macOS uses it, up to the size you choose. VM files are saved in a folder named after the VM inside this location.",
             xalign=0,
         )
         storage_note.set_line_wrap(True)
@@ -349,6 +358,20 @@ class ReimsManager(Gtk.Application):
         grid.attach(label, 0, row, 1, 1)
         grid.attach(control, 1, row, 1, 1)
         self.create_controls.append(control)
+
+    def choose_storage_directory(self, *_):
+        dialog = Gtk.FileChooserDialog(
+            title="Choose VM storage folder",
+            parent=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+            buttons=(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Choose folder", Gtk.ResponseType.OK),
+        )
+        try:
+            dialog.set_filename(self.create_storage_dir.get_text().strip())
+            if dialog.run() == Gtk.ResponseType.OK:
+                self.create_storage_dir.set_text(dialog.get_filename())
+        finally:
+            dialog.destroy()
 
     def _refresh_create_resources(self):
         def done(resources, error):
@@ -437,6 +460,7 @@ class ReimsManager(Gtk.Application):
             "cpus": self.create_cpus.get_active_id() or "4",
             "memory": self.create_memory.get_active_id() or "8",
             "disk_size": self.create_disk.get_active_id() or "128",
+            "storage_dir": self.create_storage_dir.get_text().strip(),
             "gpu": self.create_gpu.get_active_id() or "auto",
             "graphics": self.create_graphics.get_active_id() or "reims-vgpu",
             "resolution": self.create_resolution.get_active_id() or "host",
@@ -774,7 +798,7 @@ class ReimsManager(Gtk.Application):
         page.pack_start(heading, False, False, 0)
 
         explanation = Gtk.Label(
-            label="Choose a Linux folder, then browse and transfer files in Reims Link inside macOS. Transfers use the private VM connection and do not need Samba. Stop the VM before changing the folder.",
+            label="Choose a folder on this host. Reims Link can browse and transfer it inside macOS. When Samba is installed, Reims Link can also open the SMB share in Finder. Stop the VM before changing the folder.",
             xalign=0,
         )
         explanation.set_line_wrap(True)
@@ -801,7 +825,7 @@ class ReimsManager(Gtk.Application):
             control.set_sensitive(False)
 
         self.share_connect_label = Gtk.Label(
-            label="Install and open Reims Link in the macOS VM to browse, send, and save files in the selected Linux folder.",
+            label="Open Reims Link inside macOS to browse or transfer files. If the host has Samba, its Open in Finder button mounts the share in Finder.",
             xalign=0,
         )
         self.share_connect_label.set_line_wrap(True)

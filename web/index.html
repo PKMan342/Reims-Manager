@@ -140,10 +140,11 @@
               <label>CPU cores<select name="cpus"></select></label>
               <label>RAM<select name="memory"></select></label>
               <label>Storage<select name="disk_size"><option value="64">64 GB virtual disk</option><option value="128" selected>128 GB virtual disk</option><option value="256">256 GB virtual disk</option><option value="512">512 GB virtual disk</option></select></label>
+              <label class="wide">VM storage folder<input name="storage_dir" type="text" placeholder="Default Reims VM folder"></label>
               <label>Host GPU<select name="gpu" id="create-gpu-select"><option value="auto">Auto select (recommended)</option></select></label>
             </div>
             <p id="host-capacity" class="hint">Checking host memory and free storage…</p>
-            <p class="hint">The virtual disk grows as macOS uses it, up to the size you choose. Keep free space on Linux so the host disk cannot fill up.</p>
+            <p class="hint">The virtual disk grows as macOS uses it, up to the size you choose. VM files are saved in a folder named after the VM inside this location. Leave the field blank to use the Reims default.</p>
             <details>
               <summary>Advanced options</summary>
               <div class="field-grid" style="margin-top:14px">
@@ -246,7 +247,7 @@
         <section class="tab-content" id="tab-share">
           <div class="card">
             <h2>Share a Linux folder with macOS</h2>
-            <p class="usb-note">Choose a Linux folder, then transfer files with the Reims Link app inside macOS. Stop the VM before changing the folder. Transfer traffic uses the private Reims Link connection and does not need Samba.</p>
+            <p class="usb-note">Choose a folder on this host. Reims Link can browse and transfer it inside macOS. When Samba is installed on Linux, Reims Link can also open the SMB share in Finder. Stop the VM before changing the folder.</p>
             <form id="shared-folder-form">
               <label>Linux folder path
                 <input id="shared-folder-path" name="path" type="text" placeholder="/home/you/Shared" autocomplete="off">
@@ -258,7 +259,7 @@
             </form>
             <p id="shared-folder-status" class="hint" aria-live="polite">Loading shared folder status…</p>
             <p class="usb-note">Reims Link adds USB controls and Linux file transfer inside macOS, so you can work without switching out of a full-screen VM.</p>
-            <p><a href="https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-4" target="_blank" rel="noopener">Reims Link DMG and setup instructions</a></p>
+            <p><a href="https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3" target="_blank" rel="noopener">Reims Link DMG and setup instructions</a></p>
           </div>
         </section>
 

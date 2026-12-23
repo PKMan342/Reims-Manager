@@ -1,19 +1,12 @@
 # Reims Manager
 
-## Reims Manager 1.0.3-4 — Pre-Release
+## Reims Manager 1.0.3 — Stable
 
-- Replace macOS Finder SMB sharing with direct, private Reims Link file browsing and transfer between a selected Linux folder and macOS.
-- Add in-app Reims Link upload/download controls and keep USB passthrough available in the same macOS companion.
-- Add a Packages page showing required and optional Linux packages without installing or removing anything.
-- Improve shared-folder validation and status messages, plus general release stability fixes.
-
-Reims Link file transfer requires Reims Manager to stay open on Linux and the VM to be running. This feature has not been end-to-end verified against a live macOS guest in this build environment.
+Reims Manager 1.0.3 adds a Windows 10/11 x64 desktop app, selectable VM storage folders on Linux and Windows, improved Reims Link file sharing, and stability updates. It is the first stable 1.0.3 release; there are no prerelease-only versions on this release line.
 
 ![Reims Manager icon](assets/reims-manager.svg)
 
-Manage Reims macOS virtual machines from a Linux desktop app. Reims Manager provides a guided VM creator, VM controls, settings, shared-folder setup, USB passthrough, and release update checks.
-
-> **1.0.3-4 Pre-Release** — improves Reims Link file transfer, adds package status, and includes stability fixes. This build is for review.
+Manage Reims macOS virtual machines from Linux or Windows. Reims Manager provides a guided VM creator, VM controls, settings, selectable storage, shared-folder setup, and release update checks. Install Reims vGPU separately on the host.
 
 ## Screenshots
 
@@ -42,32 +35,36 @@ The following start proceeds to Setup Assistant. Keep enough free host storage f
 ## Features
 
 - Create macOS 11–15 and 26 x86-64 VMs, or macOS 27 ARM64 VMs where the installed Reims build supports IPSW restore.
-- Choose CPU cores, memory, virtual disk capacity, and host Vulkan GPU; review host memory and free storage before creating a VM.
+- Choose CPU cores, memory, virtual disk capacity, host GPU, and a storage folder; review host memory and free storage before creating a VM.
 - Start, stop, configure, and remove Reims VMs. Removal requires the exact name and a stopped VM.
-- Connect or return up to four physical USB devices. The VM's virtual keyboard and mouse do not use passthrough slots.
-- Select a Linux folder in Reims Manager, then browse, upload, and download files through **Reims Link** inside macOS.
-- Use Reims Link to connect USB devices from the guest and see VM and connection status without leaving full-screen macOS.
+- On Linux, connect or return up to four physical USB devices. Windows USB passthrough is not available in this release. VM keyboard and mouse do not use passthrough slots.
+- Select a host folder and transfer files through **Reims Link** inside macOS. On Linux with Samba installed, Reims Link can open the SMB share in Finder; file transfer in Reims Link works without Samba.
+- Use Reims Link to connect supported USB devices from the guest and see VM and connection status without leaving full-screen macOS.
 - Check GitHub Releases for updates, with optional automatic checks. The app does not silently install updates.
-- Use the native GTK desktop interface; the source also includes a loopback-only browser interface.
+- Use the native GTK desktop interface on Linux or the Reims-themed Windows app on Windows 10/11 x64.
 
 ## Requirements and limits
 
-- Linux desktop with GTK 3 and a supported Reims vGPU installation.
+- Linux desktop with GTK 3, or 64-bit Windows 10/11, and a supported Reims vGPU installation.
 - Reims vGPU is installed separately; Reims Manager does not install host drivers, QEMU, kernel settings, or persistent USB permission rules.
+- Windows requires the Windows Hypervisor Platform and Reims vGPU's Windows installation. Its installer can request administrator access to enable WHPX and may require a restart.
 - The macOS 27 restore path needs a Reims build with `--ipsw` support and `reims-restore` installed. Reims Manager reports an actionable error if that path is unavailable.
 - Physical USB devices belong to the VM while attached, so Linux may lose access until they are returned. Safely eject storage and close apps using a device first.
-- Reims Link uses QEMU guest forwarding, private to the VM; it does not open a host network port. File requests are limited to the folder selected in Reims Manager. USB requests use existing manager checks and the four-device limit.
-- To install Reims Link, open Safari in the VM, visit the [1.0.3-4 prerelease](https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3-4), download `Reims-Link-1.0.3-4.dmg`, open it, and drag **Reims Link** to Applications. On first launch, macOS may require Control-click → **Open** because the app is not notarized. The universal app supports Intel and Apple Silicon macOS 13 or newer.
-- File transfer requires choosing a folder in Reims Manager's **Shared folder** page. Files are browsed and copied in Reims Link; Samba is not needed.
-- This is not a Virt Manager/libvirt replacement. It does not provide libvirt networks, snapshots, storage pools, XML editing, or SPICE redirection. Windows support is not available.
+- Reims Link uses QEMU guest forwarding, private to the VM; it does not open a host network port. File requests are limited to the folder selected in Reims Manager.
+- To install Reims Link, open Safari in the VM, visit the [1.0.3 stable release](https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3), download `Reims-Link-1.0.3.dmg`, open it, and drag **Reims Link** to Applications. The universal app supports Intel and Apple Silicon macOS 13 or newer; it is not notarized by Apple.
+- Reims Link file transfer requires Reims Manager to remain open on the host and the VM to be running. Linux Finder mounting also requires host Samba; Windows file transfer is handled inside Reims Link.
+- macOS licensing is governed by Apple's terms. Review the license that came with your copy of macOS and your host hardware before installing or running a VM.
+- This is not a Virt Manager/libvirt replacement. It does not provide libvirt networks, snapshots, storage pools, XML editing, or SPICE redirection.
 
 ## Install
 
-Install Reims vGPU by following its [upstream instructions](https://github.com/steelbrain/reims-vgpu), then install Reims Manager from the `.deb` attached to a release:
+Install Reims vGPU by following its [upstream instructions](https://reims-vgpu.com/docs/install/), then install Reims Manager for your host:
 
 ```sh
-sudo apt install ./Reims-Manager_1.0.3-4_Pre-Release.deb
+sudo apt install ./Reims-Manager_1.0.3_Stable.deb
 ```
+
+On Windows, download `Reims-Manager_1.0.3_Windows-x64.zip`, extract it, and run `ReimsManager.exe`. Keep `ReimsManagerLink.exe` beside it. The Windows app is portable and expects Reims vGPU to be installed separately.
 
 Open **Reims Manager** from the desktop menu, choose **Create macOS VM**, configure the VM, and keep the app open while Reims downloads and prepares the image. macOS Recovery and Setup Assistant need network access.
 

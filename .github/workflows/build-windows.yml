@@ -1,0 +1,48 @@
+name: Build Reims Manager for Windows
+
+on:
+  push:
+    tags:
+      - '1.0.3'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to attach the Windows ZIP to
+        required: true
+        default: '1.0.3'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install packaging tools
+        run: python -m pip install --upgrade pip pyinstaller pillow
+
+      - name: Build app and guest-link helper
+        shell: pwsh
+        run: |
+          python -c "from PIL import Image; Image.open('assets/reims-manager-1024.png').save('assets/reims-manager.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name ReimsManager --icon assets/reims-manager.ico windows_app.py
+          python -m PyInstaller --noconfirm --clean --onefile --console --name ReimsManagerLink --icon assets/reims-manager.ico windows_app.py
+          New-Item -ItemType Directory -Force -Path dist\Reims-Manager-1.0.3-Windows-x64 | Out-Null
+          Copy-Item dist\ReimsManager.exe dist\Reims-Manager-1.0.3-Windows-x64\
+          Copy-Item dist\ReimsManagerLink.exe dist\Reims-Manager-1.0.3-Windows-x64\
+          Copy-Item README-Windows.txt dist\Reims-Manager-1.0.3-Windows-x64\README.txt
+          Compress-Archive -Path dist\Reims-Manager-1.0.3-Windows-x64\* -DestinationPath dist\Reims-Manager_1.0.3_Windows-x64.zip -Force
+
+      - name: Attach ZIP to stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: gh release upload "$env:RELEASE_TAG" dist/Reims-Manager_1.0.3_Windows-x64.zip --clobber --repo "$env:GITHUB_REPOSITORY"

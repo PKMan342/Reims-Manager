@@ -1,0 +1,40 @@
+name: Build Reims Manager for Linux
+
+on:
+  push:
+    tags:
+      - '1.0.3'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to attach the Debian package to
+        required: true
+        default: '1.0.3'
+
+permissions:
+  contents: write
+
+jobs:
+  debian-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+
+      - name: Install Debian package builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes debhelper
+
+      - name: Build Debian package
+        run: |
+          dpkg-buildpackage --unsigned-source --unsigned-changes --build=binary
+          mkdir -p dist
+          cp ../reims-manager_1.0.3.1_all.deb dist/Reims-Manager_1.0.3_Stable.deb
+          dpkg-deb --info dist/Reims-Manager_1.0.3_Stable.deb
+
+      - name: Attach Debian package to stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: gh release upload "$RELEASE_TAG" dist/Reims-Manager_1.0.3_Stable.deb --clobber --repo "$GITHUB_REPOSITORY"

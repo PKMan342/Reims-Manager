@@ -353,8 +353,15 @@ private struct ReimsLinkWindow: View {
             HStack {
                 Button { model.uploadFile() } label: { Label("Send file to Linux", systemImage: "arrow.up.doc") }
                 Button { Task { await model.browseShare(path: "") } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                if model.shareURL != nil {
+                    Button { model.openSharedFolder() } label: { Label("Open in Finder", systemImage: "folder") }
+                }
             }
             .buttonStyle(.borderedProminent).tint(Color(red: 0.20, green: 0.48, blue: 0.98)).disabled(!model.shareAvailable)
+            if model.shareURL == nil && model.shareAvailable {
+                Text("Finder mounting needs the optional Samba host package. File transfers in this app still work without it.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             if !model.sharePath.isEmpty {
                 Button("← Parent folder") { let parent = (model.sharePath as NSString).deletingLastPathComponent; Task { await model.browseShare(path: parent) } }.buttonStyle(.bordered)
             }
@@ -433,7 +440,7 @@ private struct ReimsLinkWindow: View {
             Text(model.isConnected ? "Private connection to Reims Manager" : "Keep Reims Manager open on Linux and start this VM there")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer()
-            Text("Reims Link 1.0.3-4").font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text("Reims Link 1.0.3").font(.system(size: 10)).foregroundStyle(.tertiary)
         }
     }
 }
