@@ -24,7 +24,7 @@ jobs:
       - name: Install Debian package builder
         run: |
           sudo apt-get update
-          sudo apt-get install --yes debhelper
+          sudo apt-get install --yes build-essential debhelper
 
       - name: Build Debian package
         run: |
