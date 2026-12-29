@@ -30,7 +30,7 @@ jobs:
         run: |
           dpkg-buildpackage --unsigned-source --unsigned-changes --build=binary
           mkdir -p dist
-          cp ../reims-manager_2.0.0-2.1_all.deb dist/Reims-Manager_2.0.0-2_Pre-Release.deb
+          cp ../reims-manager_2.0.0-2_all.deb dist/Reims-Manager_2.0.0-2_Pre-Release.deb
           dpkg-deb --info dist/Reims-Manager_2.0.0-2_Pre-Release.deb
 
       - name: Attach Debian package to prerelease
