@@ -1,3 +1,11 @@
+reims-manager (2.0.0-2) unstable; urgency=medium
+
+  * Add stopped-VM snapshots, reusable profiles and local VM backups.
+  * Add Linux process monitoring, diagnostic export and host requirements.
+  * Add an implementation roadmap and VM tools in both desktop interfaces.
+
+ -- phuf2012 <245987108+phuf2012@users.noreply.github.com>  Tue, 29 Dec 2026 12:00:00 -0600
+
 reims-manager (1.0.4-1.1) unstable; urgency=medium
 
   * Fix Reims Link request lifetime and add connection timeout handling.

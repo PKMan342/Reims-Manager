@@ -11,6 +11,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import app as backend
+import management
+import json
 
 
 BG = "#101319"
@@ -38,7 +40,13 @@ class ReimsManagerWindow(tk.Tk):
         self._configure_style()
         self._build_shell()
         self.after(150, self._drain_queue)
+        self.after(60000, self.automation_tick)
         self.refresh()
+
+    def automation_tick(self):
+        if not self.busy:
+            self._run_async(backend.run_due_automation, busy_text="Checking schedules…")
+        self.after(60000, self.automation_tick)
 
     def _configure_style(self):
         style = ttk.Style(self)
@@ -75,7 +83,7 @@ class ReimsManagerWindow(tk.Tk):
         self.vm_list.bind("<<ListboxSelect>>", self._select_vm)
         ttk.Button(self.sidebar, text="＋  New macOS VM", style="Primary.TButton", command=self.show_create).pack(fill="x", padx=12, pady=(14, 16))
         tk.Frame(self.sidebar, bg=STROKE, height=1).pack(fill="x", padx=12, pady=5)
-        for label, command in (("⌂  Overview", self.show_vm), ("▤  Shared folder", self.show_share), ("⚙  Settings", self.show_settings), ("⌁  Host", self.show_host)):
+        for label, command in (("⌂  Overview", self.show_vm), ("VM tools", self.show_tools), ("▤  Shared folder", self.show_share), ("⚙  Settings", self.show_settings), ("⌁  Host", self.show_host)):
             ttk.Button(self.sidebar, text=label, command=command).pack(fill="x", padx=12, pady=4)
         tk.Label(self.sidebar, text="Windows 10 / 11 · x64", bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w").pack(side="bottom", fill="x", padx=18, pady=16)
 
@@ -133,6 +141,9 @@ class ReimsManagerWindow(tk.Tk):
         try:
             while True:
                 success, result, callback = self.result_queue.get_nowait()
+                if success == "progress":
+                    self.status.configure(text=result, fg=BLUE)
+                    continue
                 self.busy = False
                 if success:
                     self.status.configure(text=str(result or "Done."), fg=GREEN)
@@ -230,6 +241,206 @@ class ReimsManagerWindow(tk.Tk):
             return
         self._run_async(lambda: backend.delete_vm(name), lambda _: self.refresh(), "Deleting VM…")
 
+    def show_tools(self):
+        self._clear_page("VM tools")
+        card = self._card(self.page_host, "Snapshots and monitoring")
+        card.pack(fill="both", expand=True)
+        bar = tk.Frame(card, bg=PANEL)
+        bar.pack(fill="x", padx=16, pady=10)
+        for index, (action, title) in enumerate((("list", "Snapshots"), ("take", "Take…"), ("restore", "Restore…"),
+                              ("delete", "Delete…"), ("monitor", "Monitor"), ("report", "Export report…"))):
+            ttk.Button(bar, text=title, command=lambda a=action: self.vm_tool(a)).grid(row=index // 4, column=index % 4, padx=3, pady=3, sticky="ew")
+        self.tool_text = tk.Text(card, bg=BG, fg=TEXT, wrap="word", relief="flat", height=20)
+        self.tool_text.pack(fill="both", expand=True, padx=16, pady=12)
+        extra = tk.Frame(card, bg=PANEL)
+        extra.pack(fill="x", padx=16, pady=5)
+        for index, (action, label) in enumerate((("backup", "Back up VM…"), ("recover", "Restore backup to folder…"), ("clone", "Clone VM…"))):
+            ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=0, column=index, padx=3)
+        ttk.Button(extra, text="Network port forwards…", command=self.edit_forwards).grid(row=1, column=0, padx=3)
+        for index, (action, label) in enumerate((("history", "History"), ("schedule", "Schedules…")), 1):
+            ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=1, column=index, padx=3)
+        for index, (action, label) in enumerate((("dashboard", "Dashboard"), ("usb-history", "USB history"),
+                                                 ("display-profile", "Display profiles…"))):
+            ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=2, column=index + 1, padx=3)
+        self.live = tk.BooleanVar(value=False)
+        ttk.Checkbutton(extra, text="Live monitoring", variable=self.live, command=self.toggle_live).grid(row=2, column=0, padx=6)
+        self.tool_sample = None
+
+    def toggle_live(self):
+        if self.live.get():
+            self.live_tick()
+
+    def live_tick(self):
+        if not hasattr(self, "live") or not self.live.get() or not hasattr(self, "tool_text") or not self.tool_text.winfo_exists():
+            return
+        if not self.busy and self.selected:
+            name, previous = self.selected, self.tool_sample
+            def finished(result):
+                sample, self.tool_sample = result
+                if self.selected == name and self.tool_text.winfo_exists():
+                    self.tool_text.delete("1.0", "end")
+                    self.tool_text.insert("end", json.dumps(sample, indent=2))
+            self._run_async(lambda: backend.vm_monitor(name, previous), finished, "Sampling VM…")
+        self.after(5000, self.live_tick)
+
+    def edit_forwards(self):
+        name = self.selected
+        if not name:
+            return
+        if not messagebox.askokcancel("Network", "Replace all existing port forwards? New rules bind to localhost only.", parent=self):
+            return
+        text = simpledialog.askstring("Network", "Enter rules separated by commas, e.g. tcp 2222 22, udp 5353 53. Empty clears all.", parent=self)
+        if text is None:
+            return
+        rules = [part.split() for part in text.split(",") if part.strip()]
+        self._run_async(lambda: backend.set_port_forwards(name, rules),
+            lambda _: messagebox.showinfo("Network", "Network settings updated.", parent=self), "Updating network…")
+
+    def vm_tool(self, action):
+        if action == "dashboard":
+            def show(result):
+                self.tool_text.delete("1.0", "end")
+                self.tool_text.insert("end", json.dumps(result, indent=2))
+            self._run_async(backend.dashboard, show, "Loading dashboard…")
+            return
+        if action == "usb-history":
+            self.tool_text.delete("1.0", "end")
+            self.tool_text.insert("end", json.dumps(management.read_json(backend.CONFIG_DIR / "usb-history.json", {}), indent=2))
+            return
+        if action == "display-profile":
+            name = self.selected
+            if not name:
+                return
+            mode = simpledialog.askstring("Display profiles", "Enter save or apply", parent=self)
+            if mode not in ("save", "apply"):
+                return
+            profile = simpledialog.askstring("Display profiles", "Profile name", parent=self)
+            if not profile:
+                return
+            values = None
+            if mode == "save":
+                resolution = simpledialog.askstring("Display profile", "Resolution, e.g. 1920x1080 or host", parent=self)
+                if not resolution:
+                    return
+                values = {"resolution": resolution, "displays": 1, "borderless": True}
+            self._run_async(lambda: backend.display_profile(name, profile, values),
+                lambda _: messagebox.showinfo("Display profiles", "Done.", parent=self), "Updating display profile…")
+            return
+        if action == "history":
+            self.tool_text.delete("1.0", "end")
+            self.tool_text.insert("end", json.dumps(management.read_json(backend.CONFIG_DIR / "events.json", [])[-50:], indent=2))
+            return
+        if action == "schedule":
+            if not self.selected:
+                return
+            operation = simpledialog.askstring("Schedule VM", "Enter start, stop, list or remove", parent=self)
+            if operation == "list":
+                self.tool_text.delete("1.0", "end")
+                self.tool_text.insert("end", json.dumps(management.automation_rules(backend.CONFIG_DIR), indent=2))
+                return
+            if operation == "remove":
+                rule_id = simpledialog.askstring("Remove schedule", "Schedule ID", parent=self)
+                if rule_id:
+                    try:
+                        management.remove_rule(backend.CONFIG_DIR, rule_id)
+                    except OSError as exc:
+                        messagebox.showerror("Schedule", str(exc), parent=self)
+                return
+            if operation not in ("start", "stop"):
+                return
+            interval = simpledialog.askinteger("Schedule VM", "Repeat interval in minutes", minvalue=15, maxvalue=10080, parent=self)
+            if interval:
+                try:
+                    management.save_rule(backend.CONFIG_DIR, self.selected, operation, interval)
+                    messagebox.showinfo("Schedule", "Enabled while Reims Manager is open.", parent=self)
+                except (ValueError, OSError) as exc:
+                    messagebox.showerror("Schedule", str(exc), parent=self)
+            return
+        if action == "clone":
+            name = self.selected
+            if not name:
+                return
+            new_name = simpledialog.askstring("Clone VM", "New VM name", parent=self)
+            if not new_name:
+                return
+            root = filedialog.askdirectory(parent=self, title="Choose clone storage folder")
+            if root:
+                self._run_async(lambda: backend.clone_vm(name, new_name, root),
+                    lambda _: self.refresh(), "Cloning VM…")
+            return
+        if action in ("backup", "recover"):
+            name = self.selected
+            if action == "backup":
+                if not name:
+                    return
+                path = filedialog.asksaveasfilename(parent=self, initialfile=name + ".reims-backup.zip",
+                    defaultextension=".zip", confirmoverwrite=False)
+                def progress(done, total):
+                    import time
+                    now = time.monotonic()
+                    if now - last[0] > 0.5:
+                        last[0] = now
+                        self.result_queue.put(("progress", f"Backing up or verifying… {100 * done / max(total, 1):.0f}%", None))
+                last = [0.0]
+                work = lambda: backend.backup_vm(name, path, progress)
+            else:
+                path = filedialog.askopenfilename(parent=self, filetypes=[("Reims backups", "*.zip")])
+                if not path:
+                    return
+                folder = simpledialog.askstring("Restore backup", "New absolute destination folder", parent=self)
+                if not folder:
+                    return
+                work = lambda: management.restore_backup(path, folder)
+            if path:
+                self._run_async(work, lambda _: messagebox.showinfo("VM tools",
+                    "Backup complete." if action == "backup" else
+                    "Files restored to a new folder. This copy is not registered with Reims.", parent=self),
+                    "Copying and verifying VM files…")
+            return
+        name = self.selected
+        if not name:
+            messagebox.showinfo("VM tools", "Select a VM first.", parent=self)
+            return
+        if action == "list":
+            work = lambda: backend.snapshot_list(name)
+        elif action == "monitor":
+            previous = self.tool_sample
+            work = lambda: backend.vm_monitor(name, previous)
+        elif action == "report":
+            work = lambda: backend.diagnostic_report(name)
+        else:
+            title = simpledialog.askstring("Snapshot", "Snapshot name", parent=self)
+            if not title:
+                return
+            desc = ""
+            if action == "take":
+                desc = simpledialog.askstring("Snapshot", "Optional description", parent=self) or ""
+            elif not messagebox.askokcancel("Confirm snapshot operation",
+                    "Restore discards changes since this snapshot." if action == "restore"
+                    else "Permanently delete this snapshot?", parent=self):
+                return
+            work = lambda: backend.snapshot_action(name, action, title, desc)
+        def done(result):
+            if action == "report":
+                path = filedialog.asksaveasfilename(parent=self, defaultextension=".json",
+                    initialfile=name + "-diagnostics.json")
+                if path:
+                    try:
+                        management.write_json(path, result)
+                    except OSError as exc:
+                        messagebox.showerror("Save report", str(exc), parent=self)
+                return
+            if action == "monitor":
+                result, self.tool_sample = result
+            elif action == "list":
+                rows, raw = result
+                result = raw + "".join("\n" + r["name"] + ": " + r["description"]
+                                       for r in rows if r["description"])
+            if hasattr(self, "tool_text") and self.tool_text.winfo_exists():
+                self.tool_text.delete("1.0", "end")
+                self.tool_text.insert("end", result if isinstance(result, str) else json.dumps(result, indent=2))
+        self._run_async(work, done, "Working…")
+
     def show_create(self):
         self._clear_page("Create macOS VM")
         card = self._card(self.page_host, "Basic setup")
@@ -274,7 +485,35 @@ class ReimsManagerWindow(tk.Tk):
             self.create_vars[key] = variable
             tk.Checkbutton(checks, text=label, variable=variable, bg=PANEL, fg=TEXT, activebackground=PANEL, selectcolor=PANEL_ALT).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 18), pady=3)
         ttk.Button(form, text="Create macOS VM", style="Primary.TButton", command=self.create_vm).grid(row=12, column=1, sticky="w", pady=(14, 10))
+        profile_bar = tk.Frame(card, bg=PANEL)
+        profile_bar.pack(fill="x", padx=18, pady=8)
+        self.profile_var = tk.StringVar()
+        self.profile_select = ttk.Combobox(profile_bar, textvariable=self.profile_var,
+            values=list(management.profiles(backend.CONFIG_DIR)), state="readonly")
+        self.profile_select.pack(side="left", padx=4)
+        ttk.Button(profile_bar, text="Load profile", command=self.load_profile).pack(side="left", padx=4)
+        ttk.Button(profile_bar, text="Save profile", command=self.save_profile).pack(side="left", padx=4)
         form.grid_columnconfigure(1, weight=1)
+
+    def save_profile(self):
+        name = simpledialog.askstring("Save VM profile", "Profile name", parent=self)
+        if not name:
+            return
+        values = {k: v.get() for k, v in self.create_vars.items() if hasattr(v, "get")}
+        values["gpu"] = self.gpu_display_to_id.get(values.get("gpu"), "auto")
+        try:
+            management.save_profile(backend.CONFIG_DIR, name, values)
+            self.profile_select.configure(values=list(management.profiles(backend.CONFIG_DIR)))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Save profile", str(exc), parent=self)
+
+    def load_profile(self):
+        values = management.profiles(backend.CONFIG_DIR).get(self.profile_var.get(), {})
+        for key, value in values.items():
+            if key == "gpu":
+                value = next((label for label, ident in self.gpu_display_to_id.items() if ident == value), "Auto select (recommended)")
+            if key in self.create_vars:
+                self.create_vars[key].set(value)
 
     def _field(self, parent, row, label, key, kind, values):
         tk.Label(parent, text=label, bg=PANEL, fg=TEXT, anchor="w", width=22).grid(row=row, column=0, sticky="w", pady=5, padx=(0, 16))
@@ -461,6 +700,11 @@ def main():
         return 1
     if not __import__("pathlib").Path(backend.REIMS).is_file():
         messagebox.showerror("Reims vGPU not found", "Install Reims vGPU first, then reopen Reims Manager.")
+        return 1
+    try:
+        backend.require_supported_host()
+    except backend.ManagerError as exc:
+        messagebox.showerror("Minimum requirements", str(exc))
         return 1
     ReimsManagerWindow().mainloop()
     return 0

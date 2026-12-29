@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+import management
 import base64
 import tempfile
 import urllib.error
@@ -43,7 +44,7 @@ USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 SHARED_FOLDERS_FILE = CONFIG_DIR / "shared-folders.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / ("reims-ctl.exe" if WINDOWS_HOST else "reims-ctl"))
-APP_VERSION = "1.0.4-1"
+APP_VERSION = "2.0.0-2"
 APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "zip" if WINDOWS_HOST else "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
@@ -191,6 +192,171 @@ def check_for_updates() -> dict:
     }
 
 
+def check_host_requirements():
+    return management.requirements(host_resources())
+
+
+def require_supported_host():
+    report = check_host_requirements()
+    if not report["supported"]:
+        raise ManagerError("This computer is below the minimum requirements.\n" + "\n".join(report["reasons"]))
+
+
+def snapshot_list(name):
+    name = valid_name(name)
+    output = run_reims("snapshot", "list", name, timeout=60)
+    rows = management.parse_snapshots(output)
+    for row in rows:
+        row["description"] = management.description(CONFIG_DIR, name, row["name"])
+    return rows, output
+
+
+def snapshot_action(name, action, title, description=""):
+    name = valid_name(name)
+    try:
+        title = management.snapshot_name(title)
+    except ValueError as exc:
+        raise ManagerError(str(exc)) from exc
+    if action not in ("take", "restore", "delete"):
+        raise ManagerError("Unknown snapshot action.")
+    if len(description) > 500:
+        raise ManagerError("Descriptions may contain up to 500 characters.")
+    if get_vm(name)["state"] != "stopped":
+        raise ManagerError("Stop the VM before changing snapshots.")
+    args = ["snapshot", action, name, title]
+    if action in ("restore", "delete"):
+        args.append("--yes")
+    try:
+        result = run_reims(*args, timeout=86400)
+    except ManagerError as exc:
+        log_operation(action, name, False, str(exc))
+        raise
+    log_operation(action, name, True)
+    if action == "take" and description:
+        management.description(CONFIG_DIR, name, title, description)
+    return result
+
+
+def log_operation(operation, name, success, message=""):
+    try:
+        management.record_event(CONFIG_DIR, operation, name, success, message)
+    except OSError:
+        pass  # A history write must never turn a successful VM operation into a failure.
+
+
+def read_vm_config(directory):
+    path = Path(directory) / "vm.toml"
+    try:
+        text = path.read_text(encoding="utf-8")
+        try:
+            import tomllib
+        except ImportError:
+            # Python 3.10 on older Mint releases. Read only the simple root
+            # fields used by these operations and reject unfamiliar values.
+            import ast
+            root = {}
+            for line in text.splitlines():
+                if line.lstrip().startswith("["):
+                    break
+                match = re.fullmatch(r"\s*(disk|cpus|memory_mib|graphics)\s*=\s*(.+?)\s*", line)
+                if match:
+                    root[match[1]] = ast.literal_eval(match[2])
+            if re.search(r"(?m)^\s*\[\[host_disk\]\]", text):
+                root["host_disk"] = True
+            return root
+        return tomllib.loads(text)
+    except (OSError, ValueError, SyntaxError) as exc:
+        raise ManagerError("Could not read the VM configuration.") from exc
+
+
+def clone_vm(name, new_name, storage):
+    name, new_name = valid_name(name), valid_name(new_name)
+    vm = get_vm(name)
+    if vm["state"] != "stopped":
+        raise ManagerError("Stop the source VM before cloning.")
+    details = vm["details"]
+    if "arm64" in str(details.get("kind", "")).lower():
+        raise ManagerError("ARM VM cloning is not supported by the Reims disk import workflow.")
+    directory = Path(vm["dir"]).expanduser()
+    # Reims creates a fresh OpenCore identity and network MAC when importing a disk.
+    config = read_vm_config(directory)
+    if not all(key in config for key in ("disk", "cpus", "memory_mib")):
+        raise ManagerError("The source VM configuration is incomplete.")
+    disk = Path(config["disk"]).expanduser()
+    if not disk.is_absolute():
+        disk = directory / disk
+    if not disk.is_file():
+        raise ManagerError("The source disk is missing.")
+    root = Path(storage).expanduser().resolve()
+    destination = root / new_name
+    if not root.is_dir() or destination.exists():
+        raise ManagerError("Choose an existing storage folder with no VM of that name.")
+    if any(row["name"] == new_name for row in list_vms()):
+        raise ManagerError("A VM with that name already exists.")
+    graphics = config.get("graphics") or "reims-vgpu"
+    if graphics not in ("reims-vgpu", "vmware-svga"):
+        raise ManagerError("This graphics configuration cannot be cloned.")
+    args = ["create", "--name", new_name, "--dir", str(destination), "--disk", str(disk),
+            "--disk-mode", "copy", "--cpus", str(config["cpus"]),
+            "--memory", str(config["memory_mib"]) + "M", "--graphics", graphics]
+    result = run_reims(*args, timeout=86400)
+    log_operation("clone", new_name, True)
+    return result
+
+
+def backup_vm(name, destination, progress=lambda *args: None):
+    vm = get_vm(name)
+    if vm["state"] != "stopped":
+        raise ManagerError("Stop the VM before backing it up.")
+    directory = Path(vm["dir"]).expanduser()
+    config = read_vm_config(directory)
+    disk = Path(str(config.get("disk", "")))
+    if not config.get("disk") or config.get("host_disk") or disk.is_absolute() or ".." in disk.parts:
+        raise ManagerError("This VM uses external storage. Back up its external disks separately.")
+    for section, keys in (("q35", ("opencore", "firmware_code", "firmware_vars", "installer")),
+                          ("vmapple", ("aux", "auxiliary", "firmware", "ipsw"))):
+        values = config.get(section, {})
+        if isinstance(values, dict):
+            for key in keys:
+                value = values.get(key)
+                if isinstance(value, str) and value and (Path(value).is_absolute() or ".." in Path(value).parts):
+                    raise ManagerError("This VM references external files. Back them up separately first.")
+    # Recheck state while copying so a concurrent start cancels the backup.
+    last_check = [time.monotonic()]
+    def checked_progress(done, total):
+        if time.monotonic() - last_check[0] > 5:
+            if get_vm(name)["state"] != "stopped":
+                raise ManagerError("VM started during backup. Backup cancelled.")
+            last_check[0] = time.monotonic()
+        progress(done, total)
+    management.backup_vm(directory, destination, checked_progress)
+    log_operation("backup", name, True)
+
+
+def vm_monitor(name, previous=None):
+    vm = get_vm(name)
+    sample, state = management.process_sample(vm.get("pid"), previous)
+    sample.update({"name": name, "state": vm["state"], "directory": vm["dir"]})
+    try:
+        usage = shutil.disk_usage(Path(vm["dir"]).expanduser())
+        sample.update({"storage_free": usage.free, "storage_total": usage.total})
+    except OSError:
+        pass
+    return sample, state
+
+
+def diagnostic_report(name):
+    vm = get_vm(name)
+    details = vm.get("details", {})
+    return {"version": APP_VERSION, "host": platform.system(), "architecture": platform.machine(),
+            "requirements": check_host_requirements(), "resources": host_resources(),
+            "vm": {"name": name, "state": vm["state"],
+                   "settings": {key: details.get(key) for key in
+                                ("kind", "cpus", "memory", "disk", "graphics", "gpu", "display", "audio", "network")}},
+            "events": [e for e in management.read_json(CONFIG_DIR / "events.json", [])
+                       if isinstance(e, dict) and e.get("vm") == name][-50:]}
+
+
 def run_reims(*args: str, timeout: int = 120) -> str:
     if not Path(REIMS).is_file():
         raise ManagerError("reims-ctl was not found. Install Reims first, then reopen this app.")
@@ -328,6 +494,7 @@ def host_resources(storage_dir: str | None = None) -> dict:
         free_disk = 0
     return {
         "cpus": cpu_count,
+        "total_memory_gb": total_memory,
         "memory_gb": total_memory,
         "max_vm_memory_gb": max_memory,
         "free_disk_gb": free_disk,
@@ -338,6 +505,7 @@ def host_resources(storage_dir: str | None = None) -> dict:
 
 def create_vm(payload: dict) -> str:
     """Create an x86 macOS VM or an ARM macOS 27 VM through Reims."""
+    require_supported_host()
     if not isinstance(payload, dict):
         raise ManagerError("Invalid VM setup details.")
     name = valid_name(str(payload.get("name", "")))
@@ -997,6 +1165,10 @@ def list_usb_devices(name: str) -> list[dict]:
                 "This iPhone or iPad reappeared after its USB mode changed. Connect this entry "
                 "to replace the earlier connection and finish the handoff."
             )
+    try:
+        management.remember_usb(CONFIG_DIR, devices_by_id.values())
+    except OSError:
+        pass
     return list(devices_by_id.values())
 
 
@@ -1608,9 +1780,10 @@ def apply_settings(name: str, payload: dict) -> str:
     return run_reims(*args)
 
 
-def do_action(name: str, action: str) -> str:
+def _do_action(name: str, action: str) -> str:
     name = valid_name(name)
     if action == "start":
+        require_supported_host()
         vm = get_vm(name)
         if vm["state"] == "running":
             if not guest_link_configured(vm["details"]):
@@ -1647,6 +1820,106 @@ def do_action(name: str, action: str) -> str:
         release_vm_usb_state(name)
         return result
     raise ManagerError("Unknown VM action.")
+
+
+def do_action(name: str, action: str) -> str:
+    try:
+        result = _do_action(name, action)
+    except ManagerError as exc:
+        log_operation(action, name, False, str(exc))
+        raise
+    log_operation(action, name, True)
+    return result
+
+
+def dashboard():
+    rows = list_vms()
+    resources = host_resources()
+    try:
+        gpus = gpu_list()
+    except ManagerError:
+        gpus = []
+    return {"host": resources, "requirements": check_host_requirements(), "gpus": gpus,
+            "vms": [{"name": v["name"], "state": v["state"], "pid": v.get("pid"),
+                     "cpus": v["details"].get("cpus"), "memory": v["details"].get("memory"),
+                     "graphics": v["details"].get("graphics")} for v in rows],
+            "warnings": (["Host VM storage has less than 10 GiB free."]
+                         if resources["free_disk_gb"] < 10 else [])}
+
+
+def display_profile(name, profile_name, values=None):
+    """Save display preferences locally, or apply them through the installed Reims CLI."""
+    name = valid_name(name)
+    profile_name = management.snapshot_name(profile_name)
+    path = CONFIG_DIR / "display-profiles.json"
+    if values is not None:
+        resolution = str(values.get("resolution", "host"))
+        if resolution not in ("host", "1920x1080", "1600x900", "1280x800", "1280x720"):
+            raise ManagerError("Unsupported display resolution.")
+        displays = int(values.get("displays", 1))
+        if displays not in (1, 2, 3, 4):
+            raise ManagerError("Choose 1–4 displays.")
+        with management._lock:
+            profiles = management.read_json(path, {})
+            profiles[profile_name] = {"resolution": resolution, "displays": displays,
+                "borderless": bool(values.get("borderless", True)), "refresh": str(values.get("refresh", "host"))}
+            management.write_json(path, profiles)
+        return "Display profile saved."
+    profiles = management.read_json(path, {})
+    if profile_name not in profiles:
+        raise ManagerError("Display profile not found.")
+    if get_vm(name)["state"] != "stopped":
+        raise ManagerError("Stop the VM before applying a display profile.")
+    values = profiles[profile_name]
+    supported = supported_settings()
+    args = ["set", name, "--resolution", values["resolution"], "--borderless",
+            "true" if values["borderless"] else "false"]
+    if "displays" in supported:
+        args.extend(["--displays", str(values["displays"])])
+    if "refresh-rate" in supported:
+        args.extend(["--refresh-rate", "auto" if values["refresh"] == "host" else values["refresh"]])
+    result = run_reims(*args)
+    log_operation("display profile", name, True)
+    return result
+
+
+def run_due_automation():
+    """Called only while the desktop application is open."""
+    for rule in management.claim_due_rules(CONFIG_DIR):
+        try:
+            vm = get_vm(rule["vm"])
+            if (rule["action"] == "start" and vm["state"] == "stopped") or (
+                    rule["action"] == "stop" and vm["state"] == "running"):
+                do_action(rule["vm"], rule["action"])
+        except (ManagerError, OSError, KeyError) as exc:
+            log_operation("automation", rule.get("vm", ""), False, str(exc))
+
+
+def set_port_forwards(name, rules):
+    name = valid_name(name)
+    if get_vm(name)["state"] != "stopped":
+        raise ManagerError("Stop the VM before changing networking.")
+    if "forward" not in supported_settings():
+        raise ManagerError("This Reims version does not support port forwarding.")
+    if not isinstance(rules, list) or len(rules) > 32:
+        raise ManagerError("Use at most 32 port forwarding rules.")
+    args = []
+    used = set()
+    for rule in rules:
+        try:
+            protocol, host, guest = rule
+            host, guest = int(host), int(guest)
+        except (TypeError, ValueError) as exc:
+            raise ManagerError("Enter a protocol and two numeric ports per rule.") from exc
+        if protocol not in ("tcp", "udp") or not 1 <= host <= 65535 or not 1 <= guest <= 65535:
+            raise ManagerError("Use TCP or UDP and ports between 1 and 65535.")
+        if (protocol, host) in used:
+            raise ManagerError("Duplicate host port.")
+        used.add((protocol, host))
+        args.extend(["--forward", f"{protocol}:127.0.0.1:{host}-:{guest}"])
+    result = run_reims("set", name, *(args or ["--forward", "none"]))
+    log_operation("network", name, True)
+    return result
 
 
 def release_vm_usb_state(name: str) -> None:
@@ -1933,6 +2206,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    try:
+        require_supported_host()
+    except ManagerError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if not Path(REIMS).is_file():
         print(f"reims-ctl not found at {REIMS}. Install Reims first.", file=sys.stderr)
         return 1

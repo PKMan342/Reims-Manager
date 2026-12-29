@@ -1,5 +1,43 @@
 # Reims Manager
 
+## Reims-Manager 2.0.0-2 Pre-Release
+
+This development preview adds VM tools to the existing desktop interfaces.
+See [the audit and roadmap](docs/ROADMAP-2.0.md) for dependencies and remaining work.
+
+### What's new in this preview
+
+- Named stopped-VM snapshots, timestamps, local descriptions, restore and delete.
+- Reusable creation profiles and display preferences.
+- Stopped-VM backup archives with checksums, verification and restoration to a
+  new folder. Restoration does not register the folder with Reims.
+- Disk-import cloning for supported x86 VMs through Reims.
+- Process monitoring, a host dashboard, operation history and diagnostic export.
+- Localhost-only port forwarding and optional interval start/stop schedules
+  while Manager is open.
+- USB identification history and improved Link file selection, drop and upload queue.
+- Minimum host requirements of 2 logical CPUs, 8 GiB RAM and a supported
+  architecture. This is a Manager baseline, not a guarantee that a guest will run well.
+
+### Preview limitations
+
+Snapshots and backups require a stopped VM. Snapshots exclude external disks and
+memory. Raw disk snapshots and backups can consume substantial space. Backup
+archives contain VM data and may contain personal information. Restore never
+overwrites an existing folder. Clones use Reims disk import and receive a new
+identity, with settings beyond CPU, RAM and graphics using Reims defaults.
+Keep an independent backup before relying on a clone.
+
+Monitoring measures QEMU process CPU and memory where available. Network
+throughput, full disk-rate graphs, bridged networking, automatic USB attachment,
+backup scheduling, multi-folder Link, clipboard sync, resumable transfers,
+visual display arrangement, import registration, recovery libraries, benchmarking
+and remote host management remain planned. Windows USB passthrough remains
+unavailable. macOS Link changes require testing on an actual macOS guest.
+
+The preview has automated backend tests and GTK construction checks. Windows
+and macOS runtime behavior still requires platform testing.
+
 ## Reims Manager 1.0.4-1 Pre-Release
 
 This preview improves Reims Link connection handling and Apple USB device tracking. Install the matching `Reims-Link-1.0.4-1.dmg` and host package, shut down the VM, then start it from Reims Manager. Allow local network access when macOS asks. Select a host folder in Shared folder to enable file transfer.
@@ -62,7 +100,7 @@ The following start proceeds to Setup Assistant. Keep enough free host storage f
 - To install Reims Link, open Safari in the VM, visit the [1.0.3 stable release](https://github.com/PKMan342/Reims-Manager/releases/tag/1.0.3), download `Reims-Link-1.0.3.dmg`, open it, and drag **Reims Link** to Applications. The universal app supports Intel and Apple Silicon macOS 13 or newer; it is not notarized by Apple.
 - Reims Link file transfer requires Reims Manager to remain open on the host and the VM to be running. Linux Finder mounting also requires host Samba; Windows file transfer is handled inside Reims Link.
 - macOS licensing is governed by Apple's terms. Review the license that came with your copy of macOS and your host hardware before installing or running a VM.
-- This is not a Virt Manager/libvirt replacement. It does not provide libvirt networks, snapshots, storage pools, XML editing, or SPICE redirection.
+- This is not a Virt Manager/libvirt replacement. Snapshots use Reims, and libvirt networks, storage pools, XML editing and SPICE redirection are not provided.
 
 ## Install
 

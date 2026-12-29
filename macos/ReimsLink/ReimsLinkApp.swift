@@ -2,6 +2,7 @@ import AppKit
 import Network
 import SwiftUI
 import Darwin
+import UniformTypeIdentifiers
 
 private let linkHost = NWEndpoint.Host("10.0.4.100")
 private let linkPort = NWEndpoint.Port(rawValue: 45871)!
@@ -180,6 +181,10 @@ private final class ReimsLinkModel: ObservableObject {
     @Published var shareEntries: [ShareEntry] = []
     @Published var sharePath = ""
     @Published var transferStatus: String?
+    @Published var transferHistory: [String] = []
+    @Published var queueCount = 0
+    private var transferQueue: [(URL, String)] = []
+    private var processingQueue = false
     @Published var isConnected = false
     @Published var usbError: String?
     @Published var connectionDetail = ""
@@ -240,10 +245,29 @@ private final class ReimsLinkModel: ObservableObject {
 
     func uploadFile() {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let file = panel.url else { return }
-        let destination = sharePath.isEmpty ? file.lastPathComponent : "\(sharePath)/\(file.lastPathComponent)"
-        Task { await transferUpload(file, destination: destination) }
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        enqueue(panel.urls)
+    }
+
+    func enqueue(_ files: [URL]) {
+        guard shareAvailable else { return }
+        let folder = sharePath
+        for file in files where file.isFileURL {
+            let destination = folder.isEmpty ? file.lastPathComponent : "\(folder)/\(file.lastPathComponent)"
+            transferQueue.append((file, destination))
+        }
+        queueCount = transferQueue.count
+        guard !processingQueue else { return }
+        processingQueue = true
+        Task {
+            while !transferQueue.isEmpty {
+                let (file, destination) = transferQueue.removeFirst()
+                queueCount = transferQueue.count
+                await transferUpload(file, destination: destination)
+            }
+            processingQueue = false
+        }
     }
 
     private func transferUpload(_ file: URL, destination: String) async {
@@ -262,6 +286,8 @@ private final class ReimsLinkModel: ObservableObject {
             let finish = try await ReimsLinkClient.request("file.finish_upload", fields: ["upload_id": id, "temp_path": temp, "path": destination])
             uploadHandle = nil
             transferStatus = finish.message ?? "File sent to Linux."
+            transferHistory.insert("Sent: " + file.lastPathComponent, at: 0)
+            transferHistory = Array(transferHistory.prefix(30))
             await browseShare(path: sharePath)
         } catch {
             if let uploadHandle {
@@ -397,7 +423,17 @@ private struct ReimsLinkWindow: View {
             if !model.sharePath.isEmpty {
                 Button("← Parent folder") { let parent = (model.sharePath as NSString).deletingLastPathComponent; Task { await model.browseShare(path: parent) } }.buttonStyle(.bordered)
             }
+            Text("Drop files here to send them to the selected Linux folder.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            if model.queueCount > 0 { Text("\(model.queueCount) files queued").font(.caption) }
             if let status = model.transferStatus { Text(status).font(.system(size: 12)).foregroundStyle(.secondary) }
+            if !model.transferHistory.isEmpty {
+                DisclosureGroup("Transfer history") {
+                    ForEach(Array(model.transferHistory.enumerated()), id: \.offset) { _, item in
+                        Text(item).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             ScrollView { VStack(spacing: 6) { ForEach(model.shareEntries) { entry in
                 HStack { Image(systemName: entry.is_directory ? "folder.fill" : "doc"); Text(entry.name).lineLimit(1); Spacer();
                     if entry.is_directory { Button("Open") { Task { await model.browseShare(path: entry.path) } }.buttonStyle(.bordered).controlSize(.small) }
@@ -407,6 +443,17 @@ private struct ReimsLinkWindow: View {
         }
         .padding(16)
         .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
+        .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
+            guard model.shareAvailable else { return false }
+            for provider in providers {
+                _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                    if let url = object as? URL {
+                        DispatchQueue.main.async { model.enqueue([url]) }
+                    }
+                }
+            }
+            return true
+        }
     }
 
     private var usbCard: some View {
@@ -475,7 +522,7 @@ private struct ReimsLinkWindow: View {
             Text(model.isConnected ? "Private connection to Reims Manager" : "Keep Reims Manager open on Linux and start this VM there")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer()
-            Text("Reims Link 1.0.4-1").font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text("Reims Link 2.0.0-2").font(.system(size: 10)).foregroundStyle(.tertiary)
           }
           if !model.isConnected {
             Text("\(model.connectionDetail) Check that the VM was restarted from the updated manager and that Reims Link has Local Network permission in System Settings → Privacy & Security.")

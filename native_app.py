@@ -14,6 +14,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 import app as backend
+import management
 
 
 APP_CSS = b"""
@@ -182,12 +183,18 @@ class ReimsManager(Gtk.Application):
         self.stack.add_titled(self.build_packages_page(), "packages", "Packages")
         self.stack.add_titled(self.build_updates_page(), "updates", "Updates")
         self.stack.add_titled(self.build_usb_page(), "usb", "USB devices")
+        self.stack.add_titled(self.build_management_page(), "management", "VM tools")
         self.stack.add_titled(self.build_logs_page(), "logs", "Logs")
         content.pack_start(self.stack, True, True, 0)
 
         self.window.show_all()
         self.refresh_vms()
         self.load_update_preferences()
+        GLib.timeout_add_seconds(60, self.automation_tick)
+
+    def automation_tick(self):
+        self.background(backend.run_due_automation, lambda *_: False, set_status=False)
+        return True
 
     def toggle_maximize(self, *_):
         if self.window_maximized:
@@ -221,6 +228,15 @@ class ReimsManager(Gtk.Application):
         grid.set_halign(Gtk.Align.START)
         form.pack_start(grid, False, False, 0)
         self.create_controls = []
+        profile_bar = Gtk.Box(spacing=8)
+        form.pack_start(profile_bar, False, False, 0)
+        self.profile_select = Gtk.ComboBoxText()
+        self.reload_profiles()
+        profile_bar.pack_start(self.profile_select, True, True, 0)
+        for label, callback in (("Load profile", self.load_profile), ("Save profile", self.save_profile)):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", callback)
+            profile_bar.pack_start(button, False, False, 0)
 
         self.create_name = Gtk.Entry()
         self.create_name.set_placeholder_text("e.g. Sequoia")
@@ -358,6 +374,37 @@ class ReimsManager(Gtk.Application):
         grid.attach(label, 0, row, 1, 1)
         grid.attach(control, 1, row, 1, 1)
         self.create_controls.append(control)
+
+    def reload_profiles(self):
+        self.profile_select.remove_all()
+        for name in management.profiles(backend.CONFIG_DIR):
+            self.profile_select.append(name, name)
+        self.profile_select.set_active(0)
+
+    def save_profile(self, *_):
+        name = self.tool_prompt("Save VM profile", "Profile name")
+        if not name:
+            return
+        values = {key: getattr(self, "create_" + key).get_active_id() for key in
+                  ("macos", "cpus", "memory", "disk", "graphics", "gpu", "resolution", "refresh", "displays")}
+        values["disk_size"] = values.pop("disk")
+        values.update({key: getattr(self, "create_" + key).get_active()
+                       for key in ("borderless", "audio", "network", "logs")})
+        try:
+            management.save_profile(backend.CONFIG_DIR, name, values)
+            self.reload_profiles()
+        except (OSError, ValueError) as exc:
+            self.status.set_text(str(exc))
+
+    def load_profile(self, *_):
+        values = management.profiles(backend.CONFIG_DIR).get(self.profile_select.get_active_id(), {})
+        for key, value in values.items():
+            control = getattr(self, "create_" + ("disk" if key == "disk_size" else key), None)
+            if control is not None:
+                if isinstance(value, bool):
+                    control.set_active(value)
+                elif hasattr(control, "set_active_id"):
+                    control.set_active_id(str(value))
 
     def choose_storage_directory(self, *_):
         dialog = Gtk.FileChooserDialog(
@@ -1016,6 +1063,279 @@ class ReimsManager(Gtk.Application):
         page.pack_start(troubleshooting, True, True, 0)
         return page
 
+    def build_management_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_border_width(14)
+        label = Gtk.Label(label="Snapshots and monitoring", xalign=0)
+        page.pack_start(label, False, False, 0)
+        self.tool_output = self.text_panel()
+        page.pack_start(self.tool_output[0], True, True, 0)
+        actions = Gtk.FlowBox()
+        actions.set_selection_mode(Gtk.SelectionMode.NONE)
+        actions.set_max_children_per_line(6)
+        actions.set_column_spacing(6)
+        actions.set_row_spacing(6)
+        page.pack_start(actions, False, False, 0)
+        for title, action in (("Snapshots", "list"), ("Take snapshot…", "take"),
+                              ("Restore…", "restore"), ("Delete…", "delete"),
+                              ("Monitor", "monitor"), ("Export report…", "report")):
+            button = Gtk.Button(label=title)
+            button.connect("clicked", lambda _, a=action: self.vm_tool(a))
+            actions.add(button)
+        backup_bar = Gtk.FlowBox()
+        backup_bar.set_selection_mode(Gtk.SelectionMode.NONE)
+        backup_bar.set_max_children_per_line(6)
+        backup_bar.set_column_spacing(6)
+        page.pack_start(backup_bar, False, False, 0)
+        for label, action in (("Back up VM…", "backup"), ("Restore backup to folder…", "recover"), ("Clone VM…", "clone")):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", lambda _, a=action: self.vm_tool(a))
+            backup_bar.add(button)
+        network = Gtk.Button(label="Network port forwards…")
+        network.connect("clicked", lambda *_: self.edit_forwards())
+        backup_bar.add(network)
+        self.live_monitor = Gtk.ToggleButton(label="Live monitoring")
+        self.live_monitor.connect("toggled", self.toggle_live_monitor)
+        backup_bar.add(self.live_monitor)
+        for label, action in (("History", "history"), ("Schedules…", "schedule"),
+                              ("Dashboard", "dashboard"), ("USB history", "usb-history"),
+                              ("Display profiles…", "display-profile")):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", lambda _, a=action: self.vm_tool(a))
+            backup_bar.add(button)
+        self.tool_sample = None
+        self.monitor_timer = None
+        self.monitor_pending = False
+        return page
+
+    def toggle_live_monitor(self, button):
+        if button.get_active():
+            self.monitor_tick()
+            self.monitor_timer = GLib.timeout_add_seconds(5, self.monitor_tick)
+        elif self.monitor_timer:
+            GLib.source_remove(self.monitor_timer)
+            self.monitor_timer = None
+
+    def monitor_tick(self):
+        if not self.live_monitor.get_active():
+            return False
+        if self.stack.get_visible_child_name() != "management" or self.monitor_pending:
+            return True
+        name = self.selected_vm()
+        if not name:
+            return True
+        self.monitor_pending = True
+        previous = self.tool_sample
+        def finished(result, error):
+            self.monitor_pending = False
+            if self.selected_vm() == name:
+                if error:
+                    self.set_text(self.tool_output, error)
+                else:
+                    sample, self.tool_sample = result
+                    self.set_text(self.tool_output, __import__("json").dumps(sample, indent=2))
+            return False
+        self.background(lambda: backend.vm_monitor(name, previous), finished, set_status=False)
+        return True
+
+    def edit_forwards(self):
+        name = self.selected_vm()
+        if not name:
+            self.status.set_text("Select a VM first.")
+            return
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK_CANCEL, text="Replace all port forwards for this stopped VM?")
+        dialog.format_secondary_text("Existing forwards will be replaced. Enter rules as tcp 2222 22, one per line. Leave empty to clear. New rules bind to localhost only.")
+        entry = Gtk.TextView()
+        entry.set_size_request(300, 100)
+        dialog.get_content_area().pack_start(entry, False, False, 8)
+        dialog.show_all()
+        response = dialog.run()
+        buf = entry.get_buffer()
+        value = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            rules = [line.split() for line in value.splitlines() if line.strip()]
+            self.background(lambda: backend.set_port_forwards(name, rules),
+                lambda result, error: self.set_text(self.tool_output, error or result or "Network updated.") or False)
+
+    def tool_prompt(self, title, prompt):
+        dialog = Gtk.Dialog(title=title, transient_for=self.window, modal=True)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Continue", Gtk.ResponseType.OK)
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(prompt)
+        dialog.get_content_area().pack_start(entry, False, False, 12)
+        dialog.show_all()
+        response = dialog.run()
+        value = entry.get_text().strip() if response == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        return value
+
+    def vm_tool(self, action):
+        if action == "dashboard":
+            self.background(backend.dashboard, lambda result, error: self.set_text(self.tool_output,
+                error or __import__("json").dumps(result, indent=2)) or False)
+            return
+        if action == "usb-history":
+            self.set_text(self.tool_output, __import__("json").dumps(
+                management.read_json(backend.CONFIG_DIR / "usb-history.json", {}), indent=2))
+            return
+        if action == "display-profile":
+            name = self.selected_vm()
+            if not name:
+                return
+            mode = self.tool_prompt("Display profiles", "Enter save or apply")
+            profile = self.tool_prompt("Display profiles", "Profile name") if mode in ("save", "apply") else None
+            if not profile:
+                return
+            values = None
+            if mode == "save":
+                resolution = self.tool_prompt("Display profile", "Resolution, e.g. 1920x1080 or host")
+                if not resolution:
+                    return
+                values = {"resolution": resolution, "displays": 1, "borderless": True}
+            self.background(lambda: backend.display_profile(name, profile, values),
+                lambda result, error: self.set_text(self.tool_output, error or result or "Applied.") or False)
+            return
+        if action == "history":
+            import json
+            self.set_text(self.tool_output, json.dumps(management.read_json(backend.CONFIG_DIR / "events.json", [])[-50:], indent=2))
+            return
+        if action == "schedule":
+            name = self.selected_vm()
+            if not name:
+                return
+            operation = self.tool_prompt("Schedule VM", "start, stop, list, or remove")
+            if operation == "list":
+                self.set_text(self.tool_output, str(management.automation_rules(backend.CONFIG_DIR)))
+                return
+            if operation == "remove":
+                rule_id = self.tool_prompt("Remove schedule", "Schedule ID")
+                if rule_id:
+                    try:
+                        management.remove_rule(backend.CONFIG_DIR, rule_id)
+                        self.set_text(self.tool_output, "Schedule removed.")
+                    except OSError as exc:
+                        self.set_text(self.tool_output, str(exc))
+                return
+            if operation not in ("start", "stop"):
+                return
+            interval = self.tool_prompt("Schedule VM", "Repeat interval in minutes (15–10080)")
+            if not interval:
+                return
+            try:
+                management.save_rule(backend.CONFIG_DIR, name, operation, int(interval))
+                self.set_text(self.tool_output, "Schedule enabled while Reims Manager is open.\n" +
+                              str(management.automation_rules(backend.CONFIG_DIR)))
+            except (ValueError, OSError) as exc:
+                self.set_text(self.tool_output, exc)
+            return
+        if action == "clone":
+            name = self.selected_vm()
+            if not name:
+                return
+            new_name = self.tool_prompt("Clone VM", "New VM name")
+            if not new_name:
+                return
+            dialog = Gtk.FileChooserDialog(title="Choose clone storage folder", parent=self.window,
+                action=Gtk.FileChooserAction.SELECT_FOLDER,
+                buttons=("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK))
+            root = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+            dialog.destroy()
+            if root:
+                self.background(lambda: backend.clone_vm(name, new_name, root),
+                    lambda result, error: self.set_text(self.tool_output, error or result or "Clone created.") or False,
+                    "Cloning VM…")
+            return
+        if action in ("backup", "recover"):
+            name = self.selected_vm()
+            if action == "backup" and not name:
+                self.status.set_text("Select a VM first.")
+                return
+            chooser = Gtk.FileChooserDialog(title="Choose backup destination" if action == "backup" else "Choose backup",
+                parent=self.window, action=Gtk.FileChooserAction.SAVE if action == "backup" else Gtk.FileChooserAction.OPEN,
+                buttons=("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK))
+            if action == "backup":
+                chooser.set_current_name(name + ".reims-backup.zip")
+            path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.OK else None
+            chooser.destroy()
+            if not path:
+                return
+            if action == "recover":
+                folder = self.tool_prompt("Restore backup", "New absolute destination folder")
+                if not folder:
+                    return
+                work = lambda: management.restore_backup(path, folder)
+            else:
+                last = [0.0]
+                def progress(done, total):
+                    if time.monotonic() - last[0] > 0.5:
+                        last[0] = time.monotonic()
+                        GLib.idle_add(self.set_text, self.tool_output,
+                            f"Backing up or verifying… {100 * done / max(total, 1):.0f}%")
+                work = lambda: backend.backup_vm(name, path, progress)
+            def finished(result, error):
+                self.set_text(self.tool_output, error or ("Backup complete." if action == "backup" else
+                    "Files restored to a new folder. This copy is not registered with Reims."))
+                return False
+            self.background(work, finished, "Copying and verifying VM files…")
+            return
+        name = self.selected_vm()
+        if not name:
+            self.status.set_text("Select a VM first.")
+            return
+        def done(result, error):
+            if error:
+                self.set_text(self.tool_output, error)
+            elif action == "list":
+                rows, raw = result
+                self.set_text(self.tool_output, raw + "".join(
+                    "\n" + r["name"] + ": " + r["description"] for r in rows if r["description"]))
+            elif action == "monitor":
+                sample, self.tool_sample = result
+                self.set_text(self.tool_output, __import__("json").dumps(sample, indent=2))
+            elif action == "report":
+                import json
+                dialog = Gtk.FileChooserDialog(title="Save diagnostic report", parent=self.window,
+                    action=Gtk.FileChooserAction.SAVE,
+                    buttons=("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK))
+                dialog.set_do_overwrite_confirmation(True)
+                dialog.set_current_name(name + "-diagnostics.json")
+                if dialog.run() == Gtk.ResponseType.OK:
+                    try:
+                        management.write_json(dialog.get_filename(), result)
+                    except OSError as exc:
+                        self.status.set_text(str(exc))
+                dialog.destroy()
+            else:
+                self.set_text(self.tool_output, result)
+            return False
+        if action == "list":
+            work = lambda: backend.snapshot_list(name)
+        elif action == "monitor":
+            previous = self.tool_sample
+            work = lambda: backend.vm_monitor(name, previous)
+        elif action == "report":
+            work = lambda: backend.diagnostic_report(name)
+        else:
+            title = self.tool_prompt("Snapshot", "Snapshot name")
+            if not title:
+                return
+            desc = ""
+            if action == "take":
+                desc = self.tool_prompt("Snapshot description", "Optional description") or ""
+            else:
+                dialog = Gtk.MessageDialog(transient_for=self.window, modal=True,
+                    message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK_CANCEL,
+                    text="Restore discards changes since this snapshot." if action == "restore"
+                    else "Permanently delete this snapshot?")
+                response = dialog.run()
+                dialog.destroy()
+                if response != Gtk.ResponseType.OK:
+                    return
+            work = lambda: backend.snapshot_action(name, action, title, desc)
+        self.background(work, done)
+
     def build_logs_page(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         page.set_border_width(14)
@@ -1109,6 +1429,7 @@ class ReimsManager(Gtk.Application):
             return
         details = row.get("details", {})
         state = row.get("state", "unknown")
+        self.tool_sample = None
         self.status.set_text(f"{name}  ·  {state.title()}")
         self.header.set_subtitle(f"{name} · {state.title()}")
         fields = (
@@ -1399,4 +1720,11 @@ class ReimsManager(Gtk.Application):
 
 
 if __name__ == "__main__":
+    try:
+        backend.require_supported_host()
+    except backend.ManagerError as exc:
+        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=str(exc))
+        dialog.run()
+        dialog.destroy()
+        raise SystemExit(1)
     ReimsManager().run(sys.argv)

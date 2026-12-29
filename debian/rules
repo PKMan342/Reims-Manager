@@ -11,6 +11,7 @@ override_dh_auto_install:
 
 override_dh_install:
 	install -D -m 0644 app.py debian/reims-manager/usr/share/reims-manager/app.py
+	install -D -m 0644 management.py debian/reims-manager/usr/share/reims-manager/management.py
 	install -D -m 0644 native_app.py debian/reims-manager/usr/share/reims-manager/native_app.py
 	install -D -m 0644 web/index.html debian/reims-manager/usr/share/reims-manager/web/index.html
 	install -D -m 0644 'Reims Manager.desktop' debian/reims-manager/usr/share/applications/reims-manager.desktop
