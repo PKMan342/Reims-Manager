@@ -19,11 +19,14 @@ struct GuestUSBDevice: Decodable, Identifiable {
 
 struct GuestLinkReply: Decodable {
     let ok: Bool
+    let protocol_version: Int?
+    let host_version: String?
     let vm: String?
     let state: String?
     let share_url: String?
     let share_available: Bool?
     let share_message: String?
+    let locations: [ShareLocation]?
     let entries: [ShareEntry]?
     let data: String?
     let size: Int?
@@ -40,6 +43,11 @@ struct GuestLinkReply: Decodable {
         let used: Int
         let limit: Int
     }
+}
+
+struct ShareLocation: Decodable, Identifiable {
+    let id: String
+    let name: String
 }
 
 struct ShareEntry: Decodable, Identifiable {
@@ -155,6 +163,24 @@ private enum ReimsLinkClient {
         return parameters
     }
 
+    static func addresses() -> [String] {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return [] }
+        defer { freeifaddrs(interfaces) }
+        var result: [String] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let entry = current.pointee
+            if let address = entry.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) {
+                let ipv4 = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+                let value = String(cString: inet_ntoa(ipv4))
+                if !value.hasPrefix("127.") && !result.contains(value) { result.append(value) }
+            }
+            cursor = entry.ifa_next
+        }
+        return result
+    }
+
     static func request(_ action: String, id: String? = nil, fields: [String: Any] = [:]) async throws -> GuestLinkReply {
         var object: [String: Any] = ["action": action]
         if let id { object["id"] = id }
@@ -180,25 +206,37 @@ private final class ReimsLinkModel: ObservableObject {
     @Published var shareMessage = "Choose a Linux folder in Reims Manager first."
     @Published var shareEntries: [ShareEntry] = []
     @Published var sharePath = ""
+    @Published var locations: [ShareLocation] = []
+    @Published var location = "main"
+    @Published var paused = false
+    @Published var transferring = false
+    @Published var clipboardSync = false
+    private var lastClipboardChange = NSPasteboard.general.changeCount
     @Published var transferStatus: String?
     @Published var transferHistory: [String] = []
     @Published var queueCount = 0
-    private var transferQueue: [(URL, String)] = []
+    private var transferQueue: [(URL, String, String)] = []
     private var processingQueue = false
     @Published var isConnected = false
     @Published var usbError: String?
     @Published var connectionDetail = ""
+    @Published var hostVersion = "Unknown"
+    @Published var protocolVersion = 0
     @Published var busyDevice: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
 
     func refresh() async {
         do {
-            let reply = try await ReimsLinkClient.request("status")
+            let reply = try await ReimsLinkClient.request("status", fields: ["addresses": ReimsLinkClient.addresses()])
+            hostVersion = reply.host_version ?? "Older host"
+            protocolVersion = reply.protocol_version ?? 1
             vmName = reply.vm ?? "macOS VM"
             devices = reply.devices ?? []
             usbError = reply.usb_error
             if let newCapacity = reply.capacity { capacity = newCapacity }
+            locations = reply.locations ?? []
+            if !locations.contains(where: { $0.id == location }) { location = locations.first?.id ?? "main" }
             shareURL = reply.share_url
             shareAvailable = reply.share_available ?? false
             shareMessage = reply.share_message ?? "Choose a Linux folder in Reims Manager first."
@@ -237,9 +275,54 @@ private final class ReimsLinkModel: ObservableObject {
     func browseShare(path: String) async {
         guard shareAvailable else { return }
         do {
-            let reply = try await ReimsLinkClient.request("file.list", fields: ["path": path])
+            let reply = try await ReimsLinkClient.request("file.list", fields: ["path": path, "location": location])
             sharePath = path
             shareEntries = reply.entries ?? []
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func syncClipboard() async {
+        guard clipboardSync, isConnected else { return }
+        let count = NSPasteboard.general.changeCount
+        if count != lastClipboardChange {
+            lastClipboardChange = count
+            await sendClipboard()
+        }
+    }
+
+    func benchmark() async {
+        let result = await Task.detached(priority: .utility) { () -> String in
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+            var value: UInt64 = 1
+            var iterations = 0
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                for _ in 0..<1024 { value = value &* 6364136223846793005 &+ 1 }
+                iterations += 1024
+            }
+            return "Guest CPU sample: \(iterations) iterations in 0.5 s (checksum \(value))."
+        }.value
+        infoMessage = result
+    }
+
+    func sendClipboard() async {
+        guard let text = NSPasteboard.general.string(forType: .string) else {
+            infoMessage = "The clipboard contains no text."
+            return
+        }
+        do {
+            let reply = try await ReimsLinkClient.request("clipboard.send", fields: ["text": text])
+            infoMessage = reply.message ?? "Clipboard sent to Linux."
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func receiveClipboard() async {
+        do {
+            let reply = try await ReimsLinkClient.request("clipboard.read")
+            if let text = reply.message {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                infoMessage = "Linux clipboard copied to macOS."
+            }
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -255,35 +338,51 @@ private final class ReimsLinkModel: ObservableObject {
         let folder = sharePath
         for file in files where file.isFileURL {
             let destination = folder.isEmpty ? file.lastPathComponent : "\(folder)/\(file.lastPathComponent)"
-            transferQueue.append((file, destination))
+            transferQueue.append((file, destination, location))
         }
         queueCount = transferQueue.count
         guard !processingQueue else { return }
         processingQueue = true
         Task {
             while !transferQueue.isEmpty {
-                let (file, destination) = transferQueue.removeFirst()
+                let (file, destination, share) = transferQueue.removeFirst()
                 queueCount = transferQueue.count
-                await transferUpload(file, destination: destination)
+                await transferUpload(file, destination: destination, share: share)
             }
             processingQueue = false
         }
     }
 
-    private func transferUpload(_ file: URL, destination: String) async {
+    private func transferUpload(_ file: URL, destination: String, share: String) async {
+        transferring = true
+        defer { transferring = false }
         var uploadHandle: (String, String)?
         do {
-            let start = try await ReimsLinkClient.request("file.begin_upload", fields: ["path": destination])
+            let start = try await ReimsLinkClient.request("file.begin_upload", fields: ["path": destination, "location": share])
             guard let id = start.upload_id, let temp = start.temp_path else { throw LinkError.host("Linux did not create the upload handle.") }
             uploadHandle = (id, temp)
             let scoped = file.startAccessingSecurityScopedResource(); defer { if scoped { file.stopAccessingSecurityScopedResource() } }
             let handle = try FileHandle(forReadingFrom: file); defer { try? handle.close() }
             var offset = 0
             while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty {
-                let reply = try await ReimsLinkClient.request("file.upload_chunk", fields: ["upload_id": id, "temp_path": temp, "data": chunk.base64EncodedString()])
-                _ = reply; offset += chunk.count; transferStatus = "Sending… \(offset / 1_048_576) MB"
+                while paused { try await Task.sleep(for: .milliseconds(250)) }
+                let fields: [String: Any] = ["upload_id": id, "temp_path": temp, "data": chunk.base64EncodedString(), "location": share, "offset": offset]
+                var sent = false
+                for attempt in 0..<3 {
+                    do {
+                        _ = try await ReimsLinkClient.request("file.upload_chunk", fields: fields)
+                        sent = true
+                        break
+                    } catch {
+                        if attempt == 2 { throw error }
+                        transferStatus = "Reconnecting…"
+                        try await Task.sleep(for: .seconds(attempt + 1))
+                    }
+                }
+                guard sent else { throw LinkError.disconnected }
+                offset += chunk.count; transferStatus = "Sending… \(offset / 1_048_576) MB"
             }
-            let finish = try await ReimsLinkClient.request("file.finish_upload", fields: ["upload_id": id, "temp_path": temp, "path": destination])
+            let finish = try await ReimsLinkClient.request("file.finish_upload", fields: ["upload_id": id, "temp_path": temp, "path": destination, "location": share])
             uploadHandle = nil
             transferStatus = finish.message ?? "File sent to Linux."
             transferHistory.insert("Sent: " + file.lastPathComponent, at: 0)
@@ -291,28 +390,32 @@ private final class ReimsLinkModel: ObservableObject {
             await browseShare(path: sharePath)
         } catch {
             if let uploadHandle {
-                _ = try? await ReimsLinkClient.request("file.abort_upload", fields: ["upload_id": uploadHandle.0, "temp_path": uploadHandle.1])
+                _ = try? await ReimsLinkClient.request("file.abort_upload", fields: ["upload_id": uploadHandle.0, "temp_path": uploadHandle.1, "location": share])
             }
             errorMessage = error.localizedDescription
         }
     }
 
     func download(_ entry: ShareEntry) {
+        let share = location
         let panel = NSSavePanel(); panel.nameFieldStringValue = entry.name
         guard panel.runModal() == .OK, let target = panel.url else { return }
         Task {
             do {
                 guard let output = FileHandle(forWritingAtPath: target.path) ?? createFileHandle(target) else { throw LinkError.host("Could not create the destination file.") }
                 defer { try? output.close() }
+                try output.truncate(atOffset: 0)
                 var offset = 0
                 while true {
-                    let reply = try await ReimsLinkClient.request("file.read_chunk", fields: ["path": entry.path, "offset": offset])
+                    let reply = try await ReimsLinkClient.request("file.read_chunk", fields: ["path": entry.path, "offset": offset, "location": share])
                     guard let encoded = reply.data, let chunk = Data(base64Encoded: encoded) else { throw LinkError.host("Linux returned invalid file data.") }
                     try output.write(contentsOf: chunk); offset += chunk.count
                     transferStatus = "Receiving… \(offset / 1_048_576) MB"
                     if reply.done == true { break }
                 }
                 transferStatus = "Saved \(entry.name) to macOS."
+                transferHistory.insert("Received: " + entry.name, at: 0)
+                transferHistory = Array(transferHistory.prefix(30))
             } catch { errorMessage = error.localizedDescription }
         }
     }
@@ -341,6 +444,13 @@ private struct ReimsLinkWindow: View {
             fileTransferCard
             usbCard
             footer
+            DisclosureGroup("Connection details") {
+                Text("Host: \(model.hostVersion) · Protocol: \(model.protocolVersion)")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !model.connectionDetail.isEmpty {
+                    Text(model.connectionDetail).font(.caption).foregroundStyle(.orange)
+                }
+            }
         }
         .padding(24)
         .frame(minWidth: 480, idealWidth: 520, minHeight: 600, idealHeight: 650)
@@ -349,6 +459,7 @@ private struct ReimsLinkWindow: View {
         .task {
             while !Task.isCancelled {
                 await model.refresh()
+                await model.syncClipboard()
                 try? await Task.sleep(for: .seconds(model.isConnected ? 10 : 4))
             }
         }
@@ -408,6 +519,11 @@ private struct ReimsLinkWindow: View {
             Text(model.shareMessage)
                 .font(.system(size: 13)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if model.locations.count > 1 {
+                Picker("Shared folder", selection: $model.location) {
+                    ForEach(model.locations) { item in Text(item.name).tag(item.id) }
+                }.onChange(of: model.location) { value in Task { await model.browseShare(path: "") } }
+            }
             HStack {
                 Button { model.uploadFile() } label: { Label("Send file to Linux", systemImage: "arrow.up.doc") }
                 Button { Task { await model.browseShare(path: "") } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
@@ -425,8 +541,20 @@ private struct ReimsLinkWindow: View {
             }
             Text("Drop files here to send them to the selected Linux folder.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
+            if model.transferring || model.queueCount > 0 {
+                Button(model.paused ? "Resume transfers" : "Pause transfers") { model.paused.toggle() }
+            }
             if model.queueCount > 0 { Text("\(model.queueCount) files queued").font(.caption) }
             if let status = model.transferStatus { Text(status).font(.system(size: 12)).foregroundStyle(.secondary) }
+            Button("Run guest CPU sample") { Task { await model.benchmark() } }
+                .buttonStyle(.bordered)
+            DisclosureGroup("Clipboard") {
+                Toggle("Sync macOS clipboard changes to Linux", isOn: $model.clipboardSync)
+                HStack {
+                    Button("Send to Linux") { Task { await model.sendClipboard() } }
+                    Button("Get from Linux") { Task { await model.receiveClipboard() } }
+                }
+            }
             if !model.transferHistory.isEmpty {
                 DisclosureGroup("Transfer history") {
                     ForEach(Array(model.transferHistory.enumerated()), id: \.offset) { _, item in

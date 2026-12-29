@@ -70,3 +70,28 @@ automated tests.
 
 No existing VM was modified during tests. Full VM boot, USB, Link, Windows and
 packaged-app integration tests remain necessary before a stable release.
+
+## Expanded preview revision
+
+- Link supports named host folders, folder selection, queued uploads, retry
+  with explicit offsets, pause/resume during an open session, transfer history,
+  and opt-in macOS-to-host text clipboard synchronization. Manual clipboard
+  transfer works in both directions where the host clipboard tools are available.
+  Restarting the companion does not resume an abandoned transfer automatically.
+- Display layout accepts one to four sizes, refresh and borderless preferences
+  through Reims. Display identification and live arrangement depend on guest
+  display controls and the installed Reims backend.
+- USB profiles can opt in to attachment of an unambiguous vendor/product match.
+  Identical devices are not automatically selected. Profiles are checked while
+  Manager runs. Windows USB remains dependent on the upstream backend.
+- Automation adds non-overwriting backup schedules, crash detection based on
+  observed state changes, and resource alert history. Schedules run while Manager
+  is open. A crash occurring while Manager is closed cannot be detected reliably.
+- Backup import uses Reims disk creation with a new identity on x86. ARM
+  registration remains unavailable. The full archive remains available for
+  manual recovery.
+- Network details include guest addresses reported by Link. NAT and local port
+  forwarding are supported by Reims. Bridged networking and custom virtual
+  networks require a backend that exposes those operations.
+- Host and guest CPU samples are basic throughput checks. They do not measure
+  GPU performance. Remote host management remains unimplemented.

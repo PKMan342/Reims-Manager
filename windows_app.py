@@ -45,7 +45,7 @@ class ReimsManagerWindow(tk.Tk):
 
     def automation_tick(self):
         if not self.busy:
-            self._run_async(backend.run_due_automation, busy_text="Checking schedules…")
+            self._run_async(lambda: (backend.run_due_automation(), backend.apply_usb_profiles()), busy_text="Checking schedules…")
         self.after(60000, self.automation_tick)
 
     def _configure_style(self):
@@ -260,8 +260,11 @@ class ReimsManagerWindow(tk.Tk):
         for index, (action, label) in enumerate((("history", "History"), ("schedule", "Schedules…")), 1):
             ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=1, column=index, padx=3)
         for index, (action, label) in enumerate((("dashboard", "Dashboard"), ("usb-history", "USB history"),
-                                                 ("display-profile", "Display profiles…"))):
-            ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=2, column=index + 1, padx=3)
+                                                 ("display-profile", "Display profiles…"), ("layout", "Display layout…"),
+                                                 ("network-details", "Network details"), ("recovery", "Recovery help"),
+                                                 ("library", "Installers"), ("usb-profile", "USB profile…"), ("benchmark", "Host benchmark"),
+                                                 ("import", "Import backup…"), ("alerts", "Resource alerts…"))):
+            ttk.Button(extra, text=label, command=lambda a=action: self.vm_tool(a)).grid(row=2 + index // 3, column=index % 3 + 1, padx=3)
         self.live = tk.BooleanVar(value=False)
         ttk.Checkbutton(extra, text="Live monitoring", variable=self.live, command=self.toggle_live).grid(row=2, column=0, padx=6)
         self.tool_sample = None
@@ -296,11 +299,70 @@ class ReimsManagerWindow(tk.Tk):
         self._run_async(lambda: backend.set_port_forwards(name, rules),
             lambda _: messagebox.showinfo("Network", "Network settings updated.", parent=self), "Updating network…")
 
+    def _tool_result(self, result):
+        if hasattr(self, "tool_text") and self.tool_text.winfo_exists():
+            self.tool_text.delete("1.0", "end")
+            self.tool_text.insert("end", result if isinstance(result, str) else json.dumps(result, indent=2))
+
     def vm_tool(self, action):
+        if action == "alerts":
+            enabled = messagebox.askyesno("Resource alerts", "Enable host CPU and RAM alerts at 90%? No disables them.", parent=self)
+            try:
+                management.save_alerts(backend.CONFIG_DIR, enabled)
+            except OSError as exc:
+                messagebox.showerror("Resource alerts", str(exc), parent=self)
+            return
+        if action == "import":
+            archive = filedialog.askopenfilename(parent=self, filetypes=[("Reims backup", "*.zip")])
+            if not archive:
+                return
+            name = simpledialog.askstring("Import VM", "New VM name", parent=self)
+            folder = filedialog.askdirectory(parent=self, title="Choose VM storage") if name else None
+            if folder:
+                self._run_async(lambda: backend.import_backup(archive, name, folder),
+                    lambda _: self.refresh(), "Importing VM…")
+            return
+        if action == "benchmark":
+            self._run_async(backend.benchmark_host, self._tool_result, "Benchmarking host…")
+            return
+        if action == "library":
+            self._run_async(backend.installation_library, lambda result: self._tool_result(result), "Loading installers…")
+            return
+        if action in ("network-details", "recovery", "layout", "usb-profile"):
+            name = self.selected
+            if not name:
+                return
+            if action == "layout":
+                count = simpledialog.askinteger("Display layout", "Number of displays", minvalue=1, maxvalue=4, parent=self)
+                if not count:
+                    return
+                values = []
+                for index in range(count):
+                    value = simpledialog.askstring("Display layout", f"Display {index+1} resolution", initialvalue="1920x1080", parent=self)
+                    if not value:
+                        return
+                    values.append(value.strip())
+                refresh = simpledialog.askstring("Display layout", "Refresh Hz or auto", initialvalue="auto", parent=self) or "auto"
+                full = messagebox.askyesno("Display layout", "Use borderless windows?", parent=self)
+                work = lambda: backend.display_layout(name, values, refresh, full)
+            elif action == "usb-profile":
+                key = simpledialog.askstring("USB profile", "Vendor:product from USB history", parent=self)
+                if not key or ":" not in key:
+                    return
+                enabled = messagebox.askyesno("USB profile", "Automatically connect this device to the VM?", parent=self)
+                def work():
+                    management.save_usb_profile(backend.CONFIG_DIR, name, *key.split(":", 1), enabled=enabled)
+                    return "USB profile updated."
+            elif action == "network-details":
+                work = lambda: backend.network_test(name)
+            else:
+                work = lambda: backend.recovery_assistance(name)
+            self._run_async(work, self._tool_result, "Loading…")
+            return
         if action == "dashboard":
             def show(result):
                 self.tool_text.delete("1.0", "end")
-                self.tool_text.insert("end", json.dumps(result, indent=2))
+                self.tool_text.insert("end", backend.format_dashboard(result))
             self._run_async(backend.dashboard, show, "Loading dashboard…")
             return
         if action == "usb-history":
@@ -333,7 +395,7 @@ class ReimsManagerWindow(tk.Tk):
         if action == "schedule":
             if not self.selected:
                 return
-            operation = simpledialog.askstring("Schedule VM", "Enter start, stop, list or remove", parent=self)
+            operation = simpledialog.askstring("Schedule VM", "Enter start, stop, backup, restart-on-crash, list or remove", parent=self)
             if operation == "list":
                 self.tool_text.delete("1.0", "end")
                 self.tool_text.insert("end", json.dumps(management.automation_rules(backend.CONFIG_DIR), indent=2))
@@ -346,12 +408,13 @@ class ReimsManagerWindow(tk.Tk):
                     except OSError as exc:
                         messagebox.showerror("Schedule", str(exc), parent=self)
                 return
-            if operation not in ("start", "stop"):
+            if operation not in ("start", "stop", "backup", "restart-on-crash"):
                 return
             interval = simpledialog.askinteger("Schedule VM", "Repeat interval in minutes", minvalue=15, maxvalue=10080, parent=self)
             if interval:
                 try:
-                    management.save_rule(backend.CONFIG_DIR, self.selected, operation, interval)
+                    destination = filedialog.askdirectory(parent=self, title="Choose backup folder") if operation == "backup" else None
+                    management.save_rule(backend.CONFIG_DIR, self.selected, operation, interval, destination)
                     messagebox.showinfo("Schedule", "Enabled while Reims Manager is open.", parent=self)
                 except (ValueError, OSError) as exc:
                     messagebox.showerror("Schedule", str(exc), parent=self)
@@ -632,7 +695,27 @@ class ReimsManagerWindow(tk.Tk):
         buttons.pack(anchor="w", padx=18, pady=14)
         ttk.Button(buttons, text="Save folder", style="Primary.TButton", command=lambda: self._save_share(self.share_path.get())).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Remove", command=lambda: self._save_share("")).pack(side="left")
+        ttk.Button(buttons, text="Additional folders…", command=self.extra_shares).pack(side="left", padx=8)
         tk.Label(card, text="Finder mounting requires the optional Samba package on Linux. On Windows, Reims Link provides file browsing and transfer inside macOS.", bg=PANEL, fg=MUTED, wraplength=800, justify="left").pack(fill="x", padx=18, pady=(0, 16))
+
+    def extra_shares(self):
+        name = self.selected
+        if not name:
+            return
+        action = simpledialog.askstring("Additional folders", "Enter list, add or remove", parent=self)
+        if action == "list":
+            messagebox.showinfo("Shared folders", str(backend.share_locations(name)), parent=self)
+            return
+        if action not in ("add", "remove"):
+            return
+        label = simpledialog.askstring("Additional folders", "Folder label", parent=self)
+        if not label:
+            return
+        path = filedialog.askdirectory(parent=self) if action == "add" else None
+        if action == "add" and not path:
+            return
+        self._run_async(lambda: backend.set_extra_share(name, label, path),
+            lambda _: messagebox.showinfo("Shared folders", "Updated.", parent=self), "Updating folders…")
 
     def _save_share(self, path):
         if not self.selected:

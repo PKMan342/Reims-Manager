@@ -19,24 +19,25 @@ See [the audit and roadmap](docs/ROADMAP-2.0.md) for dependencies and remaining 
 - Minimum host requirements of 2 logical CPUs, 8 GiB RAM and a supported
   architecture. This is a Manager baseline, not a guarantee that a guest will run well.
 
+### Expanded preview revision
+
+The VM tools now include backup import for supported x86 guests, optional
+backup and crash-restart schedules, resource alerts, display layout settings,
+USB profiles, host benchmarking, installer listings and recovery guidance.
+Reims Link adds named shared folders, clipboard transfer, optional one-way
+clipboard synchronization, upload retries, pause/resume during a session,
+guest CPU sampling and guest network address reporting.
+
 ### Preview limitations
 
-Snapshots and backups require a stopped VM. Snapshots exclude external disks and
-memory. Raw disk snapshots and backups can consume substantial space. Backup
-archives contain VM data and may contain personal information. Restore never
-overwrites an existing folder. Clones use Reims disk import and receive a new
-identity, with settings beyond CPU, RAM and graphics using Reims defaults.
-Keep an independent backup before relying on a clone.
-
-Monitoring measures QEMU process CPU and memory where available. Network
-throughput, full disk-rate graphs, bridged networking, automatic USB attachment,
-backup scheduling, multi-folder Link, clipboard sync, resumable transfers,
-visual display arrangement, import registration, recovery libraries, benchmarking
-and remote host management remain planned. Windows USB passthrough remains
-unavailable. macOS Link changes require testing on an actual macOS guest.
-
-The preview has automated backend tests and GTK construction checks. Windows
-and macOS runtime behavior still requires platform testing.
+The roadmap describes the remaining platform dependencies. Bridged networking,
+custom virtual networks, remote host management and Windows USB passthrough
+remain unavailable. Reims does not expose guest display identification here.
+Link cannot resume an interrupted upload after the app quits. Clipboard support
+requires host clipboard utilities on Linux. Backup import creates a new x86 VM
+with Reims defaults for settings beyond CPU, memory and graphics. ARM import
+registration remains unavailable. Real guest boot, USB and Link tests are still
+needed. No existing VM was modified during automated tests.
 
 ## Reims Manager 1.0.4-1 Pre-Release
 

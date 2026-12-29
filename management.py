@@ -357,13 +357,16 @@ def automation_rules(directory):
     return value if isinstance(value, list) else []
 
 
-def save_rule(directory, vm, action, interval_minutes):
-    if action not in ("start", "stop") or not 15 <= int(interval_minutes) <= 10080:
-        raise ValueError("Choose start or stop and an interval from 15 to 10080 minutes.")
+def save_rule(directory, vm, action, interval_minutes, destination=None):
+    if action not in ("start", "stop", "backup", "restart-on-crash") or not 15 <= int(interval_minutes) <= 10080:
+        raise ValueError("Choose an action and an interval from 15 to 10080 minutes.")
+    if action == "backup" and (not destination or not Path(destination).is_dir()):
+        raise ValueError("Choose an existing backup folder.")
     with _lock:
         rules = automation_rules(directory)
         rule = {"id": __import__("uuid").uuid4().hex, "vm": vm, "action": action,
-                "interval_minutes": int(interval_minutes), "next": time.time() + int(interval_minutes) * 60}
+                "interval_minutes": int(interval_minutes), "next": time.time() + int(interval_minutes) * 60,
+                "destination": str(Path(destination).resolve()) if destination else None}
         rules.append(rule)
         write_json(Path(directory) / "automation.json", rules)
         return rule
@@ -388,3 +391,117 @@ def claim_due_rules(directory, now=None):
         if due:
             write_json(Path(directory) / "automation.json", rules)
         return due
+
+
+def host_sample(previous=None):
+    """Host-wide Linux counters. Network values are bytes per second between samples."""
+    result = {"cpu_percent": None, "memory_used_bytes": None, "memory_total_bytes": None,
+              "network_rx_bps": None, "network_tx_bps": None}
+    if platform.system() == "Windows":
+        return windows_host_sample(previous)
+    if platform.system() != "Linux":
+        return result, None
+    try:
+        line = Path("/proc/stat").read_text().splitlines()[0].split()[1:]
+        ticks = [int(v) for v in line[:8]]
+        total, idle = sum(ticks), ticks[3] + ticks[4]
+        mem = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, value = line.split(":", 1)
+            mem[key] = int(value.split()[0]) * 1024
+        result["memory_total_bytes"] = mem["MemTotal"]
+        result["memory_used_bytes"] = mem["MemTotal"] - mem.get("MemAvailable", mem.get("MemFree", 0))
+        rx = tx = 0
+        for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
+            name, values = line.split(":", 1)
+            if name.strip() == "lo":
+                continue
+            columns = values.split()
+            rx += int(columns[0])
+            tx += int(columns[8])
+        now = time.monotonic()
+        if previous:
+            old_time, old_total, old_idle, old_rx, old_tx = previous
+            if total > old_total:
+                result["cpu_percent"] = max(0, min(100, 100 * (1 - (idle - old_idle) / (total - old_total))))
+            if now > old_time:
+                result["network_rx_bps"] = max(0, (rx - old_rx) / (now - old_time))
+                result["network_tx_bps"] = max(0, (tx - old_tx) / (now - old_time))
+        return result, (now, total, idle, rx, tx)
+    except (OSError, ValueError, IndexError, KeyError):
+        return result, None
+
+
+def save_usb_profile(directory, vm, vendor, product, enabled=False):
+    import re
+    if not re.fullmatch("[0-9a-fA-F]{4}", vendor) or not re.fullmatch("[0-9a-fA-F]{4}", product):
+        raise ValueError("Choose a valid USB vendor and product ID.")
+    with _lock:
+        path = Path(directory) / "usb-profiles.json"
+        data = read_json(path, {})
+        data.setdefault(vm, {})[vendor.lower() + ":" + product.lower()] = bool(enabled)
+        write_json(path, data)
+
+
+def usb_profiles(directory, vm):
+    return read_json(Path(directory) / "usb-profiles.json", {}).get(vm, {})
+
+
+def windows_host_sample(previous=None):
+    import ctypes
+    from ctypes import wintypes
+    result = {"cpu_percent": None, "memory_used_bytes": None, "memory_total_bytes": None,
+              "network_rx_bps": None, "network_tx_bps": None}
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        class Memory(ctypes.Structure):
+            _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD)] + [
+                (key, ctypes.c_ulonglong) for key in ("total", "available", "page_total", "page_available",
+                "virtual_total", "virtual_available", "extended")]
+        memory = Memory()
+        memory.length = ctypes.sizeof(memory)
+        if kernel.GlobalMemoryStatusEx(ctypes.byref(memory)):
+            result["memory_total_bytes"] = memory.total
+            result["memory_used_bytes"] = memory.total - memory.available
+        idle, system, user = (wintypes.FILETIME() for _ in range(3))
+        if not kernel.GetSystemTimes(ctypes.byref(idle), ctypes.byref(system), ctypes.byref(user)):
+            return result, None
+        num = lambda f: (f.dwHighDateTime << 32) | f.dwLowDateTime
+        total, idle_ticks = num(system) + num(user), num(idle)
+        if previous and total > previous[0]:
+            result["cpu_percent"] = max(0, min(100, 100 * (1 - (idle_ticks - previous[1]) / (total - previous[0]))))
+        return result, (total, idle_ticks)
+    except (OSError, AttributeError):
+        return result, None
+
+
+def process_rates(sample, previous, now=None):
+    """Calculate QEMU I/O rates from two samples of the same process."""
+    now = time.monotonic() if now is None else now
+    current = (sample.get("pid"), now, sample.get("read_bytes"), sample.get("write_bytes"))
+    rates = {"disk_read_bps": None, "disk_write_bps": None}
+    if previous and current[0] == previous[0] and now > previous[1]:
+        for index, key in ((2, "disk_read_bps"), (3, "disk_write_bps")):
+            if current[index] is not None and previous[index] is not None:
+                rates[key] = max(0, (current[index] - previous[index]) / (now - previous[1]))
+    return rates, current
+
+
+def resource_alerts(directory, sample):
+    config = read_json(Path(directory) / "resource-alerts.json", {})
+    alerts = []
+    cpu = sample.get("cpu_percent")
+    if config.get("enabled") and cpu is not None and cpu >= config.get("cpu_percent", 90):
+        alerts.append(f"Host CPU usage is {cpu:.0f}%.")
+    total, used = sample.get("memory_total_bytes"), sample.get("memory_used_bytes")
+    if config.get("enabled") and total and used is not None and 100 * used / total >= config.get("memory_percent", 90):
+        alerts.append(f"Host memory usage is {100 * used / total:.0f}%.")
+    return alerts
+
+
+def save_alerts(directory, enabled, cpu=90, memory=90):
+    cpu, memory = int(cpu), int(memory)
+    if not 50 <= cpu <= 100 or not 50 <= memory <= 100:
+        raise ValueError("Choose thresholds from 50 to 100 percent.")
+    write_json(Path(directory) / "resource-alerts.json",
+               {"enabled": bool(enabled), "cpu_percent": cpu, "memory_percent": memory})

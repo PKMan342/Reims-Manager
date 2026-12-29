@@ -255,14 +255,28 @@ def read_vm_config(directory):
             # fields used by these operations and reject unfamiliar values.
             import ast
             root = {}
+            section = root
             for line in text.splitlines():
-                if line.lstrip().startswith("["):
-                    break
-                match = re.fullmatch(r"\s*(disk|cpus|memory_mib|graphics)\s*=\s*(.+?)\s*", line)
-                if match:
-                    root[match[1]] = ast.literal_eval(match[2])
-            if re.search(r"(?m)^\s*\[\[host_disk\]\]", text):
-                root["host_disk"] = True
+                line = line.strip()
+                if line.startswith("[["):
+                    if line == "[[host_disk]]":
+                        root["host_disk"] = True
+                    section = {}
+                    continue
+                if line.startswith("["):
+                    section = root.setdefault(line.strip("[]"), {})
+                    continue
+                match = re.fullmatch(r"([a-z_]+)\s*=\s*(.+)", line)
+                if match and match[1] in ("disk", "cpus", "memory_mib", "graphics", "profile", "opencore",
+                                         "firmware_code", "firmware_vars", "installer", "enabled",
+                                         "aux", "auxiliary", "firmware", "ipsw"):
+                    try:
+                        section[match[1]] = ast.literal_eval(match[2])
+                    except (ValueError, SyntaxError):
+                        if match[2] in ("true", "false"):
+                            section[match[1]] = match[2] == "true"
+                        else:
+                            raise
             return root
         return tomllib.loads(text)
     except (OSError, ValueError, SyntaxError) as exc:
@@ -304,6 +318,39 @@ def clone_vm(name, new_name, storage):
     return result
 
 
+def import_backup(archive, new_name, storage, progress=lambda *args: None):
+    """Import a backup's system disk through Reims, generating a new VM identity."""
+    new_name = valid_name(new_name)
+    root = Path(storage).expanduser().resolve()
+    if not root.is_dir() or (root / new_name).exists():
+        raise ManagerError("Choose an existing folder without a VM of that name.")
+    if any(vm["name"] == new_name for vm in list_vms()):
+        raise ManagerError("A VM with this name already exists.")
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix=".reims-import-", dir=root) as temporary:
+        folder = Path(temporary) / "vm"
+        management.restore_backup(archive, folder, progress)
+        config = read_vm_config(folder)
+        if "arm" in str(config.get("profile", "")).lower() or "vmapple" in config:
+            raise ManagerError("ARM backup registration requires Reims restore support. The archive is unchanged.")
+        disk = Path(str(config.get("disk", "")))
+        if not str(config.get("disk", "")) or disk.is_absolute() or ".." in disk.parts:
+            raise ManagerError("The backup does not contain a local system disk.")
+        disk = folder / disk
+        if not disk.is_file():
+            raise ManagerError("The backup system disk is missing.")
+        result = run_reims("create", "--name", new_name, "--dir", str(root / new_name),
+            "--disk", str(disk), "--disk-mode", "copy", "--cpus", str(config["cpus"]),
+            "--memory", str(config["memory_mib"]) + "M", "--graphics", config.get("graphics") or "reims-vgpu",
+            timeout=86400)
+    log_operation("import", new_name, True)
+    return result
+
+
+def export_vm(name, destination, progress=lambda *args: None):
+    return backup_vm(name, destination, progress)
+
+
 def backup_vm(name, destination, progress=lambda *args: None):
     vm = get_vm(name)
     if vm["state"] != "stopped":
@@ -337,6 +384,14 @@ def vm_monitor(name, previous=None):
     vm = get_vm(name)
     sample, state = management.process_sample(vm.get("pid"), previous)
     sample.update({"name": name, "state": vm["state"], "directory": vm["dir"]})
+    rates, io_state = management.process_rates(sample, previous[4] if previous and len(previous) > 4 else None)
+    sample.update(rates)
+    if state:
+        state = (*state, io_state)
+    if previous and state and previous[0] == state[0] and previous[1] == state[1] and state[2] > previous[2]:
+        sample["cpu_sample_seconds"] = state[2] - previous[2]
+    if previous and state and previous[0:2] == state[0:2] and state[2] > previous[2]:
+        sample["sample_interval_seconds"] = round(state[2] - previous[2], 2)
     try:
         usage = shutil.disk_usage(Path(vm["dir"]).expanduser())
         sample.update({"storage_free": usage.free, "storage_total": usage.total})
@@ -894,13 +949,43 @@ def save_shared_folders(saved: dict[str, str]) -> None:
         temp.unlink(missing_ok=True)
 
 
-def share_root(name: str) -> Path:
-    path = load_shared_folders().get(name, "")
-    if not path:
+def share_locations(name):
+    name = valid_name(name)
+    primary = load_shared_folders().get(name, "")
+    if not primary:
         vm = get_vm(name)
-        path = shared_folder_path(vm["details"]) or ""
+        primary = shared_folder_path(vm["details"]) or ""
+    extra = management.read_json(CONFIG_DIR / "shared-locations.json", {})
+    locations = {"main": primary} if primary else {}
+    locations.update(extra.get(name, {}) if isinstance(extra, dict) else {})
+    return locations
+
+
+def set_extra_share(name, label, path=None):
+    name = valid_name(name)
+    label = valid_name(label)
+    if label == "main":
+        raise ManagerError("Use the primary folder setting for main.")
+    if get_vm(name)["state"] != "stopped":
+        raise ManagerError("Stop the VM before changing shared folders.")
+    with management._lock:
+        file = CONFIG_DIR / "shared-locations.json"
+        data = management.read_json(file, {})
+        folders = data.setdefault(name, {})
+        if path is None:
+            folders.pop(label, None)
+        else:
+            folders[label] = str(checked_shared_folder(path))
+        management.write_json(file, data)
+    return "Shared folders updated."
+
+
+def share_root(name, location="main"):
+    if not isinstance(location, str) or not NAME_RE.fullmatch(location):
+        raise ManagerError("Choose a valid shared folder.")
+    path = share_locations(name).get(location, "")
     if not path:
-        raise ManagerError("Choose a shared folder in Reims Manager on Linux first.")
+        raise ManagerError("Choose a host folder in Reims Manager first.")
     return checked_shared_folder(path)
 
 
@@ -1839,12 +1924,29 @@ def dashboard():
         gpus = gpu_list()
     except ManagerError:
         gpus = []
-    return {"host": resources, "requirements": check_host_requirements(), "gpus": gpus,
+    host_counters, _ = management.host_sample()
+    return {"host": resources, "host_counters": host_counters, "requirements": check_host_requirements(), "gpus": gpus,
             "vms": [{"name": v["name"], "state": v["state"], "pid": v.get("pid"),
                      "cpus": v["details"].get("cpus"), "memory": v["details"].get("memory"),
                      "graphics": v["details"].get("graphics")} for v in rows],
             "warnings": (["Host VM storage has less than 10 GiB free."]
                          if resources["free_disk_gb"] < 10 else [])}
+
+
+def format_dashboard(data):
+    host = data["host"]
+    lines = ["HOST", f"Logical CPUs: {host['cpus']}  •  RAM: {host['memory_gb']} GiB",
+             f"Free VM storage: {host['free_disk_gb']} GiB", "", "VIRTUAL MACHINES"]
+    for vm in data["vms"]:
+        lines.append(f"{vm['name']}  •  {vm['state'].upper()}  •  {vm.get('cpus') or '?'} CPUs  •  {vm.get('memory') or '?'} RAM")
+    if not data["vms"]:
+        lines.append("No registered VMs.")
+    lines.extend(["", "GPUs"])
+    lines.extend(g["label"] for g in data["gpus"])
+    if not data["gpus"]:
+        lines.append("GPU information unavailable.")
+    lines.extend(data["warnings"])
+    return "\n".join(lines)
 
 
 def display_profile(name, profile_name, values=None):
@@ -1883,16 +1985,146 @@ def display_profile(name, profile_name, values=None):
     return result
 
 
+_previous_vm_states = {}
+_automation_lock = threading.Lock()
+_host_sample = None
+_last_alerts = set()
+
+
 def run_due_automation():
-    """Called only while the desktop application is open."""
-    for rule in management.claim_due_rules(CONFIG_DIR):
+    """Optional schedules run only while Manager is open. Never overwrite backups."""
+    global _host_sample, _last_alerts
+    if not _automation_lock.acquire(blocking=False):
+        return
+    try:
+        counters, _host_sample = management.host_sample(_host_sample)
+        alerts = set(management.resource_alerts(CONFIG_DIR, counters))
+        for alert in alerts - _last_alerts:
+            log_operation("resource alert", "host", False, alert)
+        _last_alerts = alerts
+        rules = management.automation_rules(CONFIG_DIR)
+        restart_vms = {r.get("vm") for r in rules if r.get("action") == "restart-on-crash"}
+        if restart_vms:
+            states = {v["name"]: v["state"] for v in list_vms()}
+            for name in restart_vms:
+                # Only restart a VM reported broken after it was running.
+                if _previous_vm_states.get(name) == "running" and states.get(name) == "broken":
+                    try:
+                        do_action(name, "start")
+                    except ManagerError as exc:
+                        log_operation("restart", name, False, str(exc))
+            _previous_vm_states.update(states)
+        for rule in management.claim_due_rules(CONFIG_DIR):
+            try:
+                vm = get_vm(rule["vm"])
+                if rule["action"] == "backup" and vm["state"] == "stopped":
+                    folder = Path(rule["destination"]).expanduser()
+                    filename = f"{valid_name(rule['vm'])}-{uuid.uuid4().hex}.reims-backup.zip"
+                    backup_vm(rule["vm"], folder / filename)
+                elif (rule["action"] == "start" and vm["state"] == "stopped") or (
+                        rule["action"] == "stop" and vm["state"] == "running"):
+                    do_action(rule["vm"], rule["action"])
+            except (ManagerError, OSError, ValueError, KeyError) as exc:
+                log_operation("automation", rule.get("vm", ""), False, str(exc))
+    finally:
+        _automation_lock.release()
+
+
+def apply_usb_profiles():
+    """Attach only explicitly opted-in, unambiguous devices to running VMs."""
+    if WINDOWS_HOST:
+        return
+    for vm in list_vms():
+        if vm["state"] != "running":
+            continue
+        profiles = management.usb_profiles(CONFIG_DIR, vm["name"])
+        if not any(profiles.values()):
+            continue
         try:
-            vm = get_vm(rule["vm"])
-            if (rule["action"] == "start" and vm["state"] == "stopped") or (
-                    rule["action"] == "stop" and vm["state"] == "running"):
-                do_action(rule["vm"], rule["action"])
-        except (ManagerError, OSError, KeyError) as exc:
-            log_operation("automation", rule.get("vm", ""), False, str(exc))
+            devices = list_usb_devices(vm["name"])
+            for key, enabled in profiles.items():
+                matches = [d for d in devices if f"{d.get('vendor')}:{d.get('product')}" == key
+                           and d.get("available_on_host", True) and not d.get("attached")]
+                if enabled and len(matches) == 1 and not any(d.get("attached") and
+                        f"{d.get('vendor')}:{d.get('product')}" == key for d in devices):
+                    usb_action(vm["name"], "attach", matches[0]["id"])
+        except (ManagerError, OSError) as exc:
+            log_operation("automatic USB", vm["name"], False, str(exc))
+
+
+def network_overview(name):
+    vm = get_vm(name)
+    details = vm["details"]
+    config = read_vm_config(Path(vm["dir"]).expanduser())
+    network = config.get("network", {})
+    return {"enabled": network.get("enabled", True), "mode": "QEMU user networking (NAT)",
+            "forwards": network.get("forwards", []), "guest_ip": None,
+            "compatibility": "Bridged networking is not exposed by the installed Reims CLI.",
+            "summary": details.get("network", "Unknown")}
+
+
+def test_guest_link(name):
+    vm = get_vm(name)
+    if vm["state"] != "running":
+        return {"connected": False, "message": "Start the VM to test its Link connection."}
+    return {"connected": guest_link_configured(vm["details"]),
+            "message": "Private Link adapter configuration checked. Guest reports appear after Reims Link connects."}
+
+
+def display_layout(name, resolutions, refresh="auto", borderless=True):
+    vm = get_vm(name)
+    if vm["state"] != "stopped":
+        raise ManagerError("Stop the VM before changing its display layout.")
+    if not isinstance(resolutions, list) or not 1 <= len(resolutions) <= 4:
+        raise ManagerError("Choose one to four display resolutions.")
+    for value in resolutions:
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", value):
+            raise ManagerError("Use WIDTHxHEIGHT for each display.")
+    if refresh != "auto" and not re.fullmatch(r"[0-9]{2,3}(?:\.[0-9]{1,2})?", str(refresh)):
+        raise ManagerError("Use auto or a numeric refresh rate.")
+    if vm["details"].get("graphics", "").startswith("vmware") and len(resolutions) != 1:
+        raise ManagerError("VMware SVGA supports one display.")
+    args = ["set", name, "--resolution", ",".join(resolutions), "--displays", str(len(resolutions)),
+            "--borderless", str(bool(borderless)).lower()]
+    if "refresh-rate" in supported_settings():
+        args += ["--refresh-rate", str(refresh)]
+    result = run_reims(*args)
+    log_operation("display layout", name, True)
+    return result
+
+
+def benchmark_host():
+    """A short host CPU throughput sample, without touching VM disks."""
+    import hashlib
+    start = time.monotonic()
+    block = bytes(1024 * 1024)
+    count = 0
+    while time.monotonic() - start < 0.5:
+        hashlib.sha256(block).digest()
+        count += 1
+    elapsed = time.monotonic() - start
+    return {"test": "Host SHA-256 throughput", "MiB_per_second": round(count / elapsed, 1),
+            "note": "Measures the host CPU only. Guest performance requires an in-guest benchmark."}
+
+
+def network_test(name):
+    overview = network_overview(name)
+    vm = get_vm(name)
+    guest = management.read_json(CONFIG_DIR / "guest-network.json", {}).get(name, {})
+    return {"network": overview, "link_configuration": test_guest_link(name), "vm_state": vm["state"],
+            "guest_network": guest, "note": "Guest addresses are reported when Reims Link connects."}
+
+
+def installation_library():
+    return run_reims("downloads", timeout=60)
+
+
+def recovery_assistance(name):
+    vm = get_vm(name)
+    first = arm_firstboot_state(vm)
+    return {"vm": name, "state": vm["state"], "installer": vm["details"].get("installer", "none"),
+            "first_boot": first, "guidance": "In macOS Recovery, use Disk Utility to inspect the VM disk. "
+            "Erasing a disk deletes its contents. Attach or eject an installer from the VM overview."}
 
 
 def set_port_forwards(name, rules):
@@ -1949,6 +2181,35 @@ def supported_settings() -> set[str]:
     return SET_HELP_CACHE
 
 
+def host_clipboard(text=None):
+    if WINDOWS_HOST:
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            if text is None:
+                return root.clipboard_get()
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            root.update()
+            return ""
+        finally:
+            root.destroy()
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy") and shutil.which("wl-paste"):
+        command = ["wl-paste", "--no-newline"] if text is None else ["wl-copy"]
+    elif shutil.which("xclip"):
+        command = ["xclip", "-selection", "clipboard", "-o"] if text is None else ["xclip", "-selection", "clipboard"]
+    else:
+        raise ManagerError("Clipboard transfer needs wl-clipboard or xclip on Linux.")
+    try:
+        result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ManagerError("The host clipboard is unavailable.") from exc
+    if result.returncode:
+        raise ManagerError("The host clipboard is unavailable.")
+    return result.stdout[:65536] if text is None else ""
+
+
 def guest_link_dispatch(name: str, request: dict) -> dict:
     """Handle the small, explicit request set exposed to the macOS companion."""
     action = request.get("action")
@@ -1956,6 +2217,20 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
     if vm["state"] != "running":
         raise ManagerError("This VM is not running.")
     if action == "status":
+        addresses = request.get("addresses")
+        if isinstance(addresses, list):
+            import ipaddress
+            clean = []
+            for address in addresses[:16]:
+                try:
+                    clean.append(str(ipaddress.ip_address(address)))
+                except ValueError:
+                    continue
+            with management._lock:
+                path = CONFIG_DIR / "guest-network.json"
+                records = management.read_json(path, {})
+                records[name] = {"addresses": clean, "reported_at": time.time()}
+                management.write_json(path, records)
         share = shared_folder_status(name)
         try:
             devices = list_usb_devices(name)
@@ -1964,15 +2239,27 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             devices, usb_error = [], str(exc)
         return {
             "ok": True,
+            "protocol_version": 2,
+            "host_version": APP_VERSION,
             "vm": name,
             "state": vm["state"],
             "share_url": share.get("share_url"),
-            "share_available": share["folder_available"],
+            "share_available": bool(share_locations(name)),
             "share_message": share["message"],
+            "locations": [{"id": key, "name": Path(path).name or key}
+                          for key, path in share_locations(name).items() if Path(path).is_dir()],
             "devices": devices,
             "usb_error": usb_error,
             "capacity": usb_capacity(name),
         }
+    if action == "clipboard.send":
+        text = request.get("text")
+        if not isinstance(text, str) or len(text.encode("utf-8")) > 65536:
+            raise ManagerError("Clipboard text must be at most 64 KiB.")
+        host_clipboard(text)
+        return {"ok": True, "message": "Clipboard sent to Linux."}
+    if action == "clipboard.read":
+        return {"ok": True, "message": host_clipboard()}
     if action in ("usb.attach", "usb.detach"):
         device_id = request.get("id")
         if not isinstance(device_id, str):
@@ -1985,19 +2272,19 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             "capacity": usb_capacity(name),
         }
     if action == "file.list":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         relative = request.get("path", "")
         folder = root if not relative else share_member(root, relative)
         if not folder.is_dir():
             raise ManagerError("Choose a folder to browse.")
         entries = []
         for item in sorted(folder.iterdir(), key=lambda value: (not value.is_dir(), value.name.casefold()))[:500]:
-            if item.is_symlink():
+            if item.is_symlink() or re.fullmatch(r"\.reims-upload-[a-f0-9]{32}\.part", item.name):
                 continue
             entries.append({"name": item.name, "path": item.relative_to(root).as_posix(), "is_directory": item.is_dir(), "size": item.stat().st_size if item.is_file() else 0})
         return {"ok": True, "entries": entries, "path": relative}
     if action == "file.begin_upload":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         relative = request.get("path", "")
         target = share_member(root, relative, allow_missing=True)
         if target.exists() or not target.parent.is_dir():
@@ -2007,8 +2294,15 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
         with temp_path.open("xb"):
             pass
         return {"ok": True, "upload_id": upload_id, "temp_path": temp_path.relative_to(root).as_posix()}
+    if action == "file.upload_status":
+        root = share_root(name, request.get("location", "main"))
+        temp_path = share_member(root, request.get("temp_path", ""))
+        upload_id = request.get("upload_id", "")
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id) or temp_path.name != f".reims-upload-{upload_id}.part":
+            raise ManagerError("Invalid upload handle.")
+        return {"ok": True, "size": temp_path.stat().st_size}
     if action == "file.upload_chunk":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         temp_path = share_member(root, request.get("temp_path", ""))
         upload_id = request.get("upload_id", "")
         if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id) or temp_path.name != f".reims-upload-{upload_id}.part":
@@ -2022,11 +2316,24 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             raise ManagerError("Upload data is invalid.") from exc
         if len(chunk) > 4 * 1024 * 1024:
             raise ManagerError("Upload chunk is too large.")
-        with temp_path.open("ab") as stream:
-            stream.write(chunk)
-        return {"ok": True}
+        offset = request.get("offset")
+        if offset is None:  # Compatibility with older Link versions.
+            offset = temp_path.stat().st_size
+        if not isinstance(offset, int) or offset < 0:
+            raise ManagerError("Invalid upload offset.")
+        with temp_path.open("r+b") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            if offset > size:
+                raise ManagerError("Upload offset is ahead of the saved data.")
+            stream.seek(offset)
+            if offset < size:
+                if stream.read(len(chunk)) != chunk:
+                    raise ManagerError("Upload data differs from the saved data.")
+            else:
+                stream.write(chunk)
+        return {"ok": True, "size": temp_path.stat().st_size}
     if action == "file.finish_upload":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         temp_path = share_member(root, request.get("temp_path", ""))
         relative = request.get("path", "")
         target = share_member(root, relative, allow_missing=True)
@@ -2039,14 +2346,14 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
         temp_path.unlink()
         return {"ok": True, "message": "File transferred to Linux."}
     if action == "file.abort_upload":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         temp_path = share_member(root, request.get("temp_path", ""))
         upload_id = request.get("upload_id", "")
         if isinstance(upload_id, str) and re.fullmatch(r"[a-f0-9]{32}", upload_id) and temp_path.name == f".reims-upload-{upload_id}.part":
             temp_path.unlink(missing_ok=True)
         return {"ok": True}
     if action == "file.read_chunk":
-        root = share_root(name)
+        root = share_root(name, request.get("location", "main"))
         file_path = share_member(root, request.get("path", ""))
         offset = request.get("offset", 0)
         if not file_path.is_file() or not isinstance(offset, int) or offset < 0:

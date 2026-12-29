@@ -193,7 +193,7 @@ class ReimsManager(Gtk.Application):
         GLib.timeout_add_seconds(60, self.automation_tick)
 
     def automation_tick(self):
-        self.background(backend.run_due_automation, lambda *_: False, set_status=False)
+        self.background(lambda: (backend.run_due_automation(), backend.apply_usb_profiles()), lambda *_: False, set_status=False)
         return True
 
     def toggle_maximize(self, *_):
@@ -888,7 +888,10 @@ class ReimsManager(Gtk.Application):
         self.share_remove_button.connect("clicked", lambda *_: self.set_shared_folder(""))
         actions.pack_start(self.share_remove_button, False, False, 0)
         page.pack_start(actions, False, False, 0)
-        self.share_controls = [self.share_choose_button, self.share_remove_button]
+        self.extra_share_button = Gtk.Button(label="Additional folders…")
+        self.extra_share_button.connect("clicked", self.manage_extra_shares)
+        actions.pack_start(self.extra_share_button, False, False, 0)
+        self.share_controls = [self.share_choose_button, self.share_remove_button, self.extra_share_button]
         for control in self.share_controls:
             control.set_sensitive(False)
 
@@ -947,6 +950,31 @@ class ReimsManager(Gtk.Application):
             self.packages_status_label.set_text("\n".join(lines))
         except Exception as exc:
             self.packages_status_label.set_text(f"Could not read package status: {exc}")
+
+    def manage_extra_shares(self, *_):
+        name = self.selected_vm()
+        if not name:
+            return
+        action = self.tool_prompt("Additional folders", "Enter list, add or remove")
+        if action == "list":
+            self.status.set_text(str(backend.share_locations(name)))
+            return
+        if action not in ("add", "remove"):
+            return
+        label = self.tool_prompt("Additional folders", "Folder label")
+        if not label:
+            return
+        path = None
+        if action == "add":
+            dialog = Gtk.FileChooserDialog(title="Choose shared folder", parent=self.window,
+                action=Gtk.FileChooserAction.SELECT_FOLDER,
+                buttons=("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK))
+            path = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+            dialog.destroy()
+            if not path:
+                return
+        self.background(lambda: backend.set_extra_share(name, label, path),
+            lambda result, error: self.status.set_text(error or result or "Done.") or False)
 
     def choose_shared_folder(self, *_):
         dialog = Gtk.FileChooserDialog(
@@ -1099,7 +1127,10 @@ class ReimsManager(Gtk.Application):
         backup_bar.add(self.live_monitor)
         for label, action in (("History", "history"), ("Schedules…", "schedule"),
                               ("Dashboard", "dashboard"), ("USB history", "usb-history"),
-                              ("Display profiles…", "display-profile")):
+                              ("Display profiles…", "display-profile"), ("Display layout…", "layout"),
+                              ("Network details", "network-details"), ("Recovery help", "recovery"),
+                              ("Installers", "library"), ("USB profile…", "usb-profile"), ("Host benchmark", "benchmark"),
+                              ("Import backup…", "import"), ("Resource alerts…", "alerts")):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda _, a=action: self.vm_tool(a))
             backup_bar.add(button)
@@ -1172,9 +1203,107 @@ class ReimsManager(Gtk.Application):
         return value
 
     def vm_tool(self, action):
+        if action == "alerts":
+            dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK_CANCEL, text="Enable host resource alerts?")
+            response = dialog.run()
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK:
+                management.save_alerts(backend.CONFIG_DIR, True)
+            else:
+                management.save_alerts(backend.CONFIG_DIR, False)
+            self.set_text(self.tool_output, "Resource alerts updated. Thresholds are 90%.")
+            return
+        if action == "import":
+            dialog = Gtk.FileChooserDialog(title="Choose Reims backup", parent=self.window,
+                action=Gtk.FileChooserAction.OPEN, buttons=("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK))
+            archive = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+            dialog.destroy()
+            if not archive:
+                return
+            name = self.tool_prompt("Import VM", "New VM name")
+            if not name:
+                return
+            dialog = Gtk.FileChooserDialog(title="Choose VM storage", parent=self.window,
+                action=Gtk.FileChooserAction.SELECT_FOLDER, buttons=("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK))
+            folder = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+            dialog.destroy()
+            if folder:
+                self.background(lambda: backend.import_backup(archive, name, folder),
+                    lambda result, error: self.set_text(self.tool_output, error or result or "Imported.") or False,
+                    "Importing VM…")
+            return
+        if action == "benchmark":
+            self.background(backend.benchmark_host, lambda result, error:
+                self.set_text(self.tool_output, error or __import__("json").dumps(result, indent=2)) or False)
+            return
+        if action == "library":
+            self.background(backend.installation_library, lambda result, error:
+                self.set_text(self.tool_output, error or result) or False)
+            return
+        if action in ("network-details", "recovery", "layout", "usb-profile"):
+            name = self.selected_vm()
+            if not name:
+                return
+            if action == "layout":
+                dialog = Gtk.Dialog(title="Display layout", transient_for=self.window, modal=True)
+                dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Apply", Gtk.ResponseType.OK)
+                area = dialog.get_content_area()
+                area.pack_start(Gtk.Label(label="Arrange up to four displays in left-to-right order."), False, False, 8)
+                grid = Gtk.Grid(column_spacing=8, row_spacing=8)
+                area.pack_start(grid, False, False, 8)
+                count = Gtk.ComboBoxText()
+                for n in range(1, 5):
+                    count.append(str(n), str(n))
+                count.set_active_id("1")
+                grid.attach(Gtk.Label(label="Displays"), 0, 0, 1, 1)
+                grid.attach(count, 1, 0, 1, 1)
+                entries = []
+                for n in range(4):
+                    entry = Gtk.Entry()
+                    entry.set_text("1920x1080")
+                    entry.set_sensitive(n == 0)
+                    grid.attach(Gtk.Label(label=f"Display {n+1}"), 0, n+1, 1, 1)
+                    grid.attach(entry, 1, n+1, 1, 1)
+                    entries.append(entry)
+                count.connect("changed", lambda c: [e.set_sensitive(i < int(c.get_active_id())) for i, e in enumerate(entries)])
+                refresh = Gtk.Entry()
+                refresh.set_text("auto")
+                grid.attach(Gtk.Label(label="Refresh Hz"), 0, 5, 1, 1)
+                grid.attach(refresh, 1, 5, 1, 1)
+                borderless = Gtk.CheckButton(label="Borderless windows")
+                borderless.set_active(True)
+                area.pack_start(borderless, False, False, 8)
+                dialog.show_all()
+                accepted = dialog.run() == Gtk.ResponseType.OK
+                values = [e.get_text().strip() for e in entries[:int(count.get_active_id())]]
+                rate, full = refresh.get_text().strip(), borderless.get_active()
+                dialog.destroy()
+                if not accepted:
+                    return
+                work = lambda: backend.display_layout(name, values, rate, full)
+            elif action == "usb-profile":
+                key = self.tool_prompt("USB profile", "Vendor:product from USB history")
+                if not key or ":" not in key:
+                    return
+                dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.WARNING,
+                    buttons=Gtk.ButtonsType.OK_CANCEL, text="Automatically connect this USB device to the VM?")
+                response = dialog.run()
+                dialog.destroy()
+                def work():
+                    management.save_usb_profile(backend.CONFIG_DIR, name, *key.split(":", 1),
+                                                enabled=response == Gtk.ResponseType.OK)
+                    return "USB profile updated."
+            elif action == "network-details":
+                work = lambda: backend.network_test(name)
+            else:
+                work = lambda: backend.recovery_assistance(name)
+            self.background(work, lambda result, error: self.set_text(self.tool_output,
+                error or (result if isinstance(result, str) else __import__("json").dumps(result, indent=2))) or False)
+            return
         if action == "dashboard":
             self.background(backend.dashboard, lambda result, error: self.set_text(self.tool_output,
-                error or __import__("json").dumps(result, indent=2)) or False)
+                error or backend.format_dashboard(result)) or False)
             return
         if action == "usb-history":
             self.set_text(self.tool_output, __import__("json").dumps(
@@ -1205,7 +1334,7 @@ class ReimsManager(Gtk.Application):
             name = self.selected_vm()
             if not name:
                 return
-            operation = self.tool_prompt("Schedule VM", "start, stop, list, or remove")
+            operation = self.tool_prompt("Schedule VM", "start, stop, backup, restart-on-crash, list or remove")
             if operation == "list":
                 self.set_text(self.tool_output, str(management.automation_rules(backend.CONFIG_DIR)))
                 return
@@ -1218,13 +1347,14 @@ class ReimsManager(Gtk.Application):
                     except OSError as exc:
                         self.set_text(self.tool_output, str(exc))
                 return
-            if operation not in ("start", "stop"):
+            if operation not in ("start", "stop", "backup", "restart-on-crash"):
                 return
             interval = self.tool_prompt("Schedule VM", "Repeat interval in minutes (15–10080)")
             if not interval:
                 return
             try:
-                management.save_rule(backend.CONFIG_DIR, name, operation, int(interval))
+                destination = self.tool_prompt("Backup schedule", "Existing absolute backup folder") if operation == "backup" else None
+                management.save_rule(backend.CONFIG_DIR, name, operation, int(interval), destination)
                 self.set_text(self.tool_output, "Schedule enabled while Reims Manager is open.\n" +
                               str(management.automation_rules(backend.CONFIG_DIR)))
             except (ValueError, OSError) as exc:
