@@ -41,7 +41,7 @@ class ExpansionTests(unittest.TestCase):
             mpath = Path(folder) / "shared"
             mpath.mkdir()
             app.set_extra_share("test", "projects", str(mpath))
-            self.assertEqual(app.share_root("test", "projects"), mpath)
+            self.assertEqual(app.share_root("test", "projects"), mpath.resolve())
             app.set_extra_share("test", "projects")
             with self.assertRaises(app.ManagerError):
                 app.share_root("test", "projects")

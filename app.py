@@ -990,6 +990,7 @@ def share_root(name, location="main"):
 
 
 def share_member(root: Path, relative: str, *, allow_missing: bool = False) -> Path:
+    root = root.resolve()
     if not isinstance(relative, str) or len(relative) > 1024 or "\\x00" in relative:
         raise ManagerError("Invalid file path.")
     rel = Path(relative)
