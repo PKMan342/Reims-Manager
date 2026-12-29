@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import queue
 import threading
 import tkinter as tk
@@ -343,9 +344,22 @@ class ReimsManagerWindow(tk.Tk):
             var = tk.BooleanVar(value=current)
             self.settings_vars[key] = var
             tk.Checkbutton(form, text=key.replace("_", " ").title(), variable=var, bg=PANEL, fg=TEXT, activebackground=PANEL, selectcolor=PANEL_ALT).grid(row=6 + index // 2, column=index % 2, sticky="w", pady=4)
+        extras = (("Displays", "displays", ("1", "2", "3", "4"), "1"),
+                  ("Disk controller", "disk_controller", ("ahci", "nvme", "virtio"), ""),
+                  ("Audio backend", "audio_backend", ("auto", "pipewire", "pa", "alsa", "none"), ""))
+        for row, (label, key, choices, default) in enumerate(extras, 8):
+            var = tk.StringVar(value=default)
+            self.settings_vars[key] = var
+            tk.Label(form, text=label, bg=PANEL, fg=TEXT, anchor="w").grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Combobox(form, textvariable=var, values=choices, state="readonly").grid(row=row, column=1, sticky="ew", pady=4)
+        timeout_match = re.search(r"\d+", details.get("stop timeout", ""))
+        timeout = tk.StringVar(value=timeout_match.group() if timeout_match else "90")
+        self.settings_vars["stop_timeout"] = timeout
+        tk.Label(form, text="Shutdown timeout (seconds)", bg=PANEL, fg=TEXT, anchor="w").grid(row=11, column=0, sticky="w", pady=4)
+        ttk.Spinbox(form, from_=0, to=86400, textvariable=timeout).grid(row=11, column=1, sticky="ew", pady=4)
         self.settings_gpu_map = gpu_map
         form.grid_columnconfigure(1, weight=1)
-        ttk.Button(form, text="Save settings", style="Primary.TButton", command=self.save_settings).grid(row=9, column=0, sticky="w", pady=14)
+        ttk.Button(form, text="Save settings", style="Primary.TButton", command=self.save_settings).grid(row=12, column=0, sticky="w", pady=14)
         if vm.get("state") != "stopped":
             tk.Label(card, text="Stop the VM before changing settings.", bg=PANEL, fg="#e5bd70").pack(anchor="w", padx=18, pady=(0, 14))
 
@@ -353,6 +367,7 @@ class ReimsManagerWindow(tk.Tk):
         if not self.selected:
             return
         payload = {key: var.get() for key, var in self.settings_vars.items()}
+        payload = {key: value for key, value in payload.items() if value != ""}
         payload["gpu"] = self.settings_gpu_map.get(payload.get("gpu"), "auto")
         self._run_async(lambda: backend.apply_settings(self.selected, payload), lambda _: self.refresh(), "Saving settings…")
 

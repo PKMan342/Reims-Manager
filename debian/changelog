@@ -1,10 +1,9 @@
-reims-manager (1.0.3.1) stable; urgency=medium
+reims-manager (1.0.4-1) unstable; urgency=medium
 
-  * Make VM storage location selectable during VM creation on Linux and Windows.
-  * Add a Windows 10/11 x64 desktop app and a private file-transfer helper.
-  * Improve Linux SMB share setup and let Reims Link open the share in Finder,
-    with direct Reims Link file transfer available without Samba.
-  * Improve release metadata, host reporting, and cross-platform stability.
+  * Fix Reims Link request lifetime and add connection timeout handling.
+  * Track Apple USB devices through Reims physical port assignments.
+  * Add display, disk controller, shutdown, audio and wireless settings.
+  * Keep Link status available when USB enumeration fails.
 
  -- phuf2012 <245987108+users.noreply.github.com>  Mon, 21 Dec 2026 10:00:00 -0600
 

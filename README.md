@@ -1,8 +1,16 @@
 # Reims Manager
 
+## Reims Manager 1.0.4-1 Pre-Release
+
+This preview improves Reims Link connection handling and Apple USB device tracking. Install the matching `Reims-Link-1.0.4-1.dmg` and host package, shut down the VM, then start it from Reims Manager. Allow local network access when macOS asks. Select a host folder in Shared folder to enable file transfer.
+
+VM settings now include display count, disk controller, shutdown timeout, audio backend, and host wireless sharing where supported by the installed Reims tools. Linux also offers an SSH port setting. Stop the VM before changing settings. Disk controller changes can affect booting, so leave the current setting if unsure.
+
+Apple USB devices are assigned through Reims using their physical port. Unlock the device and approve the Trust prompt in macOS if offered. The host must have a current Reims installation with USB support. Actual device behavior depends on the host and device.
+
 ## Reims Manager 1.0.3 — Stable
 
-Reims Manager 1.0.3 adds a Windows 10/11 x64 desktop app, selectable VM storage folders on Linux and Windows, improved Reims Link file sharing, and stability updates. It is the first stable 1.0.3 release; there are no prerelease-only versions on this release line.
+Reims Manager 1.0.3 adds a Windows 10/11 x64 desktop app, selectable VM storage folders on Linux and Windows, improved Reims Link file sharing, and stability updates. It is the first stable 1.0.3 release; the current preview is described above.
 
 ![Reims Manager icon](assets/reims-manager.svg)
 

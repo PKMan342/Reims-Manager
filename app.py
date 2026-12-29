@@ -43,8 +43,8 @@ USB_HOST_STATE_FILE = CONFIG_DIR / "usb-host-state.json"
 UPDATE_SETTINGS_FILE = CONFIG_DIR / "update-settings.json"
 SHARED_FOLDERS_FILE = CONFIG_DIR / "shared-folders.json"
 REIMS = shutil.which("reims-ctl") or str(HOME / ".cargo" / "bin" / ("reims-ctl.exe" if WINDOWS_HOST else "reims-ctl"))
-APP_VERSION = "1.0.3"
-APP_PRERELEASE = False
+APP_VERSION = "1.0.4-1"
+APP_PRERELEASE = True
 APP_PACKAGE_FORMAT = "zip" if WINDOWS_HOST else "deb"
 GITHUB_RELEASES_URL = "https://api.github.com/repos/PKMan342/Reims-Manager/releases?per_page=100"
 UPDATE_CHECK_INTERVAL = 24 * 60 * 60
@@ -58,6 +58,7 @@ SHARE_NET_ID = "reims_manager_share_net"
 SHARE_DEVICE_ID = "reims_manager_share_nic"
 SHARE_URL = "smb://10.0.3.4/qemu"
 USB_ACTION_LOCK = threading.Lock()
+SET_HELP_CACHE = None
 VM_CREATE_LOCK = threading.Lock()
 ARM_FIRSTBOOT_MARKER = ".reims-manager-arm-firstboot-attempted"
 GUEST_LINK_NET_ID = "reims_manager_link_net"
@@ -645,7 +646,8 @@ def ensure_guest_link_args(name: str) -> None:
 def guest_link_configured(details: dict[str, str]) -> bool:
     args = qemu_extra_args(details)
     return any(
-        option == "-netdev" and f"id={GUEST_LINK_NET_ID}" in qemu_option_fields(args[index + 1])
+        option == "-device" and f"id={GUEST_LINK_DEVICE_ID}" in qemu_option_fields(args[index + 1])
+        and args[index + 1].startswith("virtio-net-pci,")
         for index, option in enumerate(args[:-1])
     )
 
@@ -890,7 +892,7 @@ def list_usb_devices(name: str) -> list[dict]:
                 tree = qmp_hmp(qmp, "info qtree")
             live = {
                 device_id: saved for device_id, saved in state.items()
-                if saved.get("qemu_id") and saved["qemu_id"] in tree
+                if saved.get("managed_by_reims") or (saved.get("qemu_id") and saved["qemu_id"] in tree)
             }
             if len(live) != len(state):
                 all_state = read_usb_state()
@@ -985,19 +987,22 @@ def list_usb_devices(name: str) -> list[dict]:
             device["device_type"] = "USB device"
             device["connection_hint"] = ""
     attached_apple_ports = {
-        saved.get("host_port")
-        for saved in state.values()
-        if saved.get("vendor") == "05ac" and saved.get("host_port") and saved.get("qemu_id")
+        (saved.get("bus"), saved.get("host_port")): (key, saved)
+        for key, saved in state.items()
+        if saved.get("vendor") == "05ac" and saved.get("host_port") and (saved.get("qemu_id") or saved.get("managed_by_reims"))
     }
-    for device in devices_by_id.values():
+    for key, device in list(devices_by_id.items()):
         if (device.get("vendor") == "05ac" and not device.get("attached")
-                and device.get("host_port") in attached_apple_ports):
-            device["already_represented"] = True
-            device["available_on_host"] = False
-            device["connection_hint"] = (
-                "This Apple device reappeared on the same physical USB port. It is already "
-                "connected; do not connect this second entry."
-            )
+                and (device.get("bus"), device.get("host_port")) in attached_apple_ports):
+            saved_key, saved = attached_apple_ports[(device.get("bus"), device.get("host_port"))]
+            # iOS can change its product ID and address during its first enumeration.
+            # Keep the original QEMU handle for Detach and hide the stale row.
+            devices_by_id.pop(saved_key, None)
+            device.update({"id": saved_key, "attached": True, "attached_to_running_vm": True,
+                           "available_on_host": False, "qemu_id": saved.get("qemu_id")})
+            if key != saved_key:
+                devices_by_id.pop(key, None)
+                devices_by_id[saved_key] = device
     return list(devices_by_id.values())
 
 
@@ -1006,7 +1011,7 @@ def usb_capacity(name: str) -> dict:
     attached = read_usb_state().get(valid_name(name), {})
     used = sum(
         1 for device in attached.values()
-        if device.get("qemu_id") and not device.get("virtual_input")
+        if (device.get("qemu_id") or device.get("managed_by_reims")) and not device.get("virtual_input")
     )
     return {"used": used, "limit": USB_PASSTHROUGH_LIMIT, "virtual_inputs_counted": False}
 
@@ -1351,6 +1356,28 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
     devices = {device["id"]: device for device in list_usb_devices(name)}
     state = read_usb_state()
     attached = state.setdefault(name, {})
+    if action == "attach":
+        device = devices.get(device_id)
+        if device and device.get("vendor") == "05ac" and device.get("host_port"):
+            if device.get("attached") or device.get("already_represented"):
+                raise ManagerError("This Apple device is already connected to the VM.")
+            if usb_capacity(name)["used"] >= USB_PASSTHROUGH_LIMIT:
+                raise ManagerError("All physical USB device slots are in use.")
+            port = f"{device['bus']}-{device['host_port']}"
+            output = run_reims("usb", name, "--add", port, timeout=90)
+            attached[device_id] = {**device, "managed_by_reims": True, "virtual_input": False}
+            write_usb_state(state)
+            return output or "Apple device assigned to the VM. Unlock it and accept Trust in macOS if prompted."
+    if action == "detach":
+        saved = attached.get(device_id)
+        if saved and saved.get("managed_by_reims"):
+            # The original product may now be absent after an iOS mode change.
+            # Reims also lists saved devices that are currently unplugged by ID.
+            original_id = f"{saved['vendor']}:{saved['product']}"
+            output = run_reims("usb", name, "--remove", original_id, timeout=90)
+            del attached[device_id]
+            write_usb_state(state)
+            return output or "Apple device returned to the host."
     with QMP(str(qmp_path(vm))) as qmp:
         if action == "attach":
             device = devices.get(device_id)
@@ -1520,6 +1547,40 @@ def apply_settings(name: str, payload: dict) -> str:
     ]
     if refresh is not None:
         args.extend(["--refresh-rate", "auto" if refresh == "host" else refresh])
+    if "displays" in payload and graphics == "reims-vgpu" and "displays" in supported_settings():
+        displays = int(payload["displays"])
+        if displays not in (1, 2, 3, 4):
+            raise ManagerError("Choose between 1 and 4 displays.")
+        args.extend(["--displays", str(displays)])
+    if payload.get("disk_controller") not in (None, "", "keep") and "disk-controller" in supported_settings():
+        controller = payload["disk_controller"]
+        if controller not in ("ahci", "nvme", "virtio"):
+            raise ManagerError("Choose a supported disk controller.")
+        args.extend(["--disk-controller", controller])
+    for key, flag, maximum in (("stop_timeout", "--stop-timeout", 86400),):
+        if key in payload and flag.removeprefix("--") in supported_settings():
+            value = int(payload[key])
+            if not 0 <= value <= maximum:
+                raise ManagerError(f"{key.replace('_', ' ').title()} must be between 0 and {maximum}.")
+            args.extend([flag, str(value)])
+    if "ssh_port" in payload and "ssh-port" in supported_settings():
+        port = int(payload["ssh_port"])
+        if not 0 <= port <= 65535:
+            raise ManagerError("SSH port must be between 0 and 65535.")
+        args.extend(["--ssh-port", str(port)])
+    for key, flag, choices in (
+        ("audio_backend", "--audio-backend", ("auto", "pipewire", "pa", "alsa", "none")),
+        ("audio_input", "--audio-input", ("default", "off")),
+        ("audio_output", "--audio-output", ("default", "off")),
+        ("webcam", "--webcam", ("off", "default")),
+    ):
+        if payload.get(key) and flag.removeprefix("--") in supported_settings():
+            if payload[key] not in choices:
+                raise ManagerError(f"Choose a supported {key.replace('_', ' ')}.")
+            args.extend([flag, payload[key]])
+    if "wireless" in payload:
+        if "wireless" in supported_settings():
+            args.extend(["--wireless", "true" if payload["wireless"] else "false"])
     return run_reims(*args)
 
 
@@ -1583,6 +1644,14 @@ def gpu_list() -> list[dict]:
     return items
 
 
+def supported_settings() -> set[str]:
+    global SET_HELP_CACHE
+    if SET_HELP_CACHE is None:
+        help_text = run_reims("help", "set", timeout=30)
+        SET_HELP_CACHE = set(re.findall(r"(?m)^\s*--([a-z][a-z-]*)", help_text))
+    return SET_HELP_CACHE
+
+
 def guest_link_dispatch(name: str, request: dict) -> dict:
     """Handle the small, explicit request set exposed to the macOS companion."""
     action = request.get("action")
@@ -1591,6 +1660,11 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
         raise ManagerError("This VM is not running.")
     if action == "status":
         share = shared_folder_status(name)
+        try:
+            devices = list_usb_devices(name)
+            usb_error = None
+        except (ManagerError, OSError) as exc:
+            devices, usb_error = [], str(exc)
         return {
             "ok": True,
             "vm": name,
@@ -1598,7 +1672,8 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
             "share_url": share.get("share_url"),
             "share_available": share["folder_available"],
             "share_message": share["message"],
-            "devices": list_usb_devices(name),
+            "devices": devices,
+            "usb_error": usb_error,
             "capacity": usb_capacity(name),
         }
     if action in ("usb.attach", "usb.detach"):

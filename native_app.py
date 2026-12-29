@@ -780,6 +780,27 @@ class ReimsManager(Gtk.Application):
         self.add_setting_row(grid, 8, "Network", self.network_switch)
         self.logs_switch = Gtk.Switch()
         self.add_setting_row(grid, 9, "Diagnostic logs", self.logs_switch)
+        self.display_count = Gtk.ComboBoxText()
+        for value in ("1", "2", "3", "4"):
+            self.display_count.append(value, value)
+        self.add_setting_row(grid, 10, "Displays", self.display_count)
+        self.disk_controller = Gtk.ComboBoxText()
+        self.disk_controller.append("keep", "Keep current setting")
+        for value in ("ahci", "nvme", "virtio"):
+            self.disk_controller.append(value, value.upper())
+        self.add_setting_row(grid, 11, "Disk controller", self.disk_controller)
+        self.stop_timeout = Gtk.SpinButton.new_with_range(0, 86400, 1)
+        self.add_setting_row(grid, 13, "Shutdown timeout (seconds)", self.stop_timeout)
+        self.audio_backend = Gtk.ComboBoxText()
+        self.audio_backend.append("", "Keep current setting")
+        for value in ("auto", "pipewire", "pa", "alsa", "none"):
+            self.audio_backend.append(value, value)
+        self.add_setting_row(grid, 14, "Audio backend", self.audio_backend)
+        self.wireless = Gtk.Switch()
+        self.add_setting_row(grid, 15, "Host wireless sharing", self.wireless)
+        self.ssh_port = Gtk.Entry()
+        self.ssh_port.set_placeholder_text("Leave blank to keep current")
+        self.add_setting_row(grid, 16, "SSH port (0 disables)", self.ssh_port)
 
         self.save_settings_button = Gtk.Button(label="Save settings")
         self.save_settings_button.set_halign(Gtk.Align.START)
@@ -1126,6 +1147,13 @@ class ReimsManager(Gtk.Application):
         self.load_settings(name, details)
 
     def load_settings(self, name, details):
+        self.display_count.set_active_id(str(self.as_number(details.get("display"), 1)) if str(self.as_number(details.get("display"), 1)) in ("1", "2", "3", "4") else "1")
+        controller = re.search(r"\b(AHCI|NVMe|virtio)\b", details.get("disk", ""), re.IGNORECASE)
+        self.disk_controller.set_active_id("keep")
+        self.stop_timeout.set_value(self.as_number(details.get("stop timeout"), 90))
+        self.audio_backend.set_active(0)
+        self.wireless.set_active(details.get("wireless", "off").lower() in ("on", "true", "enabled"))
+        self.ssh_port.set_text("")
         self.cpu_spin.set_value(self.as_number(details.get("cpus"), 4))
         memory = re.search(r"\d+", details.get("memory", ""))
         memory_id = memory.group(0) if memory else "16"
@@ -1190,7 +1218,19 @@ class ReimsManager(Gtk.Application):
             "audio": self.audio_switch.get_active(),
             "network": self.network_switch.get_active(),
             "logs": self.logs_switch.get_active(),
+            "displays": self.display_count.get_active_id() or "1",
+            "disk_controller": self.disk_controller.get_active_id() or "keep",
+            "stop_timeout": self.stop_timeout.get_value_as_int(),
+            "audio_backend": self.audio_backend.get_active_id() or "",
+            "wireless": self.wireless.get_active(),
         }
+        if self.ssh_port.get_text().strip():
+            try:
+                payload["ssh_port"] = int(self.ssh_port.get_text().strip())
+            except ValueError:
+                self.status.set_text("Enter a numeric SSH port between 0 and 65535.")
+                self.set_settings_sensitive(True)
+                return
 
         def done(result, error):
             self.status_after_refresh = error or result or "Settings saved. They apply the next time the VM starts."

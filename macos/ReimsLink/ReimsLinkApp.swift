@@ -29,6 +29,7 @@ struct GuestLinkReply: Decodable {
     let upload_id: String?
     let temp_path: String?
     let devices: [GuestUSBDevice]?
+    let usb_error: String?
     let capacity: Capacity?
     let message: String?
     let error: String?
@@ -62,8 +63,7 @@ private final class LinkRequest: @unchecked Sendable {
     }
 
     func start() {
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        connection.stateUpdateHandler = { [self] state in
             switch state {
             case .ready:
                 self.connection.send(content: self.requestData, completion: .contentProcessed { error in
@@ -79,11 +79,13 @@ private final class LinkRequest: @unchecked Sendable {
             }
         }
         connection.start(queue: .global(qos: .userInitiated))
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) { [weak self] in
+            self?.finish(.failure(LinkError.disconnected))
+        }
     }
 
     private func receiveNext() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, complete, error in
-            guard let self else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [self] data, _, complete, error in
             if let error { self.finish(.failure(error)); return }
             if let data { self.received.append(data) }
             if self.received.count > 8 * 1024 * 1024 {
@@ -104,6 +106,7 @@ private final class LinkRequest: @unchecked Sendable {
         guard !completed else { lock.unlock(); return }
         completed = true
         lock.unlock()
+        connection.stateUpdateHandler = nil
         connection.cancel()
         continuation.resume(with: result)
     }
@@ -154,6 +157,7 @@ private final class ReimsLinkModel: ObservableObject {
     @Published var sharePath = ""
     @Published var transferStatus: String?
     @Published var isConnected = false
+    @Published var usbError: String?
     @Published var busyDevice: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
@@ -163,11 +167,12 @@ private final class ReimsLinkModel: ObservableObject {
             let reply = try await ReimsLinkClient.request("status")
             vmName = reply.vm ?? "macOS VM"
             devices = reply.devices ?? []
+            usbError = reply.usb_error
             if let newCapacity = reply.capacity { capacity = newCapacity }
             shareURL = reply.share_url
             shareAvailable = reply.share_available ?? false
             shareMessage = reply.share_message ?? "Choose a Linux folder in Reims Manager first."
-            if shareAvailable { await browseShare(path: sharePath) }
+            if shareAvailable && !isConnected { await browseShare(path: sharePath) }
             isConnected = true
         } catch {
             let wasConnected = isConnected
@@ -386,7 +391,9 @@ private struct ReimsLinkWindow: View {
                 Text("\(model.capacity.used) / \(model.capacity.limit) connected")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            if model.devices.isEmpty {
+            if let error = model.usbError {
+                Text("USB scan failed: \(error)").font(.system(size: 12)).foregroundStyle(.orange)
+            } else if model.devices.isEmpty {
                 Text(model.isConnected ? "No USB devices found on Linux." : "Waiting for the Linux connection…")
                     .font(.system(size: 13)).foregroundStyle(.secondary).padding(.vertical, 8)
             } else {

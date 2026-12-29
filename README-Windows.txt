@@ -1,4 +1,4 @@
-Reims Manager 1.0.3 for Windows 10 and Windows 11 (x64)
+Reims Manager 1.0.4-1 for Windows 10 and Windows 11 (x64)
 
 1. Install Reims vGPU first. Its current Windows install guide is at:
    https://reims-vgpu.com/docs/install/
@@ -21,4 +21,4 @@ license is for Apple-branded systems; check the license that applies to your
 copy of macOS and host hardware before installing or running a VM.
 
 This portable ZIP is not code-signed. Windows SmartScreen may show a first-run
-warning. Reims Manager 1.0.3 supports 64-bit Windows 10 and Windows 11 only.
+warning. Reims Manager 1.0.4-1 supports 64-bit Windows 10 and Windows 11 only.
