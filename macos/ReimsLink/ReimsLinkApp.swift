@@ -1,6 +1,7 @@
 import AppKit
 import Network
 import SwiftUI
+import Darwin
 
 private let linkHost = NWEndpoint.Host("10.0.4.100")
 private let linkPort = NWEndpoint.Port(rawValue: 45871)!
@@ -130,12 +131,35 @@ private enum LinkError: LocalizedError {
 }
 
 private enum ReimsLinkClient {
+    // Bind to the private Link adapter even when another interface owns the default route.
+    private static func linkParameters() -> NWParameters {
+        let parameters = NWParameters.tcp
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return parameters }
+        defer { freeifaddrs(interfaces) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let entry = current.pointee
+            if let address = entry.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) {
+                let ipv4 = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+                let host = UInt32(bigEndian: ipv4.s_addr)
+                if host & 0xffffff00 == 0x0a000400 {
+                    let local = String(cString: inet_ntoa(ipv4))
+                    parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(local), port: .any)
+                    break
+                }
+            }
+            cursor = entry.ifa_next
+        }
+        return parameters
+    }
+
     static func request(_ action: String, id: String? = nil, fields: [String: Any] = [:]) async throws -> GuestLinkReply {
         var object: [String: Any] = ["action": action]
         if let id { object["id"] = id }
         fields.forEach { object[$0.key] = $0.value }
         let data = try JSONSerialization.data(withJSONObject: object) + Data([10])
-        let connection = NWConnection(host: linkHost, port: linkPort, using: .tcp)
+        let connection = NWConnection(host: linkHost, port: linkPort, using: linkParameters())
         let response = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
             LinkRequest(connection: connection, requestData: data, continuation: continuation).start()
         }
@@ -158,6 +182,7 @@ private final class ReimsLinkModel: ObservableObject {
     @Published var transferStatus: String?
     @Published var isConnected = false
     @Published var usbError: String?
+    @Published var connectionDetail = ""
     @Published var busyDevice: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
@@ -174,9 +199,11 @@ private final class ReimsLinkModel: ObservableObject {
             shareMessage = reply.share_message ?? "Choose a Linux folder in Reims Manager first."
             if shareAvailable && !isConnected { await browseShare(path: sharePath) }
             isConnected = true
+            connectionDetail = ""
         } catch {
             let wasConnected = isConnected
             isConnected = false
+            connectionDetail = error.localizedDescription
             if wasConnected { errorMessage = error.localizedDescription }
         }
     }
@@ -296,7 +323,7 @@ private struct ReimsLinkWindow: View {
         .task {
             while !Task.isCancelled {
                 await model.refresh()
-                try? await Task.sleep(for: .seconds(6))
+                try? await Task.sleep(for: .seconds(model.isConnected ? 10 : 4))
             }
         }
         .alert("Reims Link", isPresented: Binding(
@@ -441,13 +468,19 @@ private struct ReimsLinkWindow: View {
     }
 
     private var footer: some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack {
             Image(systemName: model.isConnected ? "lock.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(model.isConnected ? Color.green : Color.orange)
             Text(model.isConnected ? "Private connection to Reims Manager" : "Keep Reims Manager open on Linux and start this VM there")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer()
-            Text("Reims Link 1.0.3").font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text("Reims Link 1.0.4-1").font(.system(size: 10)).foregroundStyle(.tertiary)
+          }
+          if !model.isConnected {
+            Text("\(model.connectionDetail) Check that the VM was restarted from the updated manager and that Reims Link has Local Network permission in System Settings → Privacy & Security.")
+              .font(.system(size: 11)).foregroundStyle(.secondary)
+          }
         }
     }
 }

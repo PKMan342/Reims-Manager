@@ -1,4 +1,4 @@
-reims-manager (1.0.4-1) unstable; urgency=medium
+reims-manager (1.0.4-1.1) unstable; urgency=medium
 
   * Fix Reims Link request lifetime and add connection timeout handling.
   * Track Apple USB devices through Reims physical port assignments.

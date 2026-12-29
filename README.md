@@ -6,7 +6,7 @@ This preview improves Reims Link connection handling and Apple USB device tracki
 
 VM settings now include display count, disk controller, shutdown timeout, audio backend, and host wireless sharing where supported by the installed Reims tools. Linux also offers an SSH port setting. Stop the VM before changing settings. Disk controller changes can affect booting, so leave the current setting if unsure.
 
-Apple USB devices are assigned through Reims using their physical port. Unlock the device and approve the Trust prompt in macOS if offered. The host must have a current Reims installation with USB support. Actual device behavior depends on the host and device.
+Apple USB connections release matching Linux AFC and camera mounts before handoff. If the phone reappears as a second entry after switching USB mode, connect the new entry once to replace the earlier assignment. Unlock the device and approve the Trust prompt in macOS if offered. The host must have a current Reims installation with USB support. Actual device behavior depends on the host and device.
 
 ## Reims Manager 1.0.3 — Stable
 

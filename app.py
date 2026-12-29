@@ -636,7 +636,7 @@ def ensure_guest_link_args(name: str) -> None:
     # user-mode network. It is not a host TCP service and opens no LAN port.
     args.extend([
         "-netdev",
-        f"user,id={GUEST_LINK_NET_ID},net=10.0.4.0/24,guestfwd=tcp:{GUEST_LINK_IP}:{GUEST_LINK_PORT}-cmd:{helper}",
+        f"user,id={GUEST_LINK_NET_ID},ipv6=off,net=10.0.4.0/24,guestfwd=tcp:{GUEST_LINK_IP}:{GUEST_LINK_PORT}-cmd:{helper}",
         "-device",
         f"virtio-net-pci,id={GUEST_LINK_DEVICE_ID},netdev={GUEST_LINK_NET_ID},mac={GUEST_LINK_MAC}",
     ])
@@ -987,22 +987,16 @@ def list_usb_devices(name: str) -> list[dict]:
             device["device_type"] = "USB device"
             device["connection_hint"] = ""
     attached_apple_ports = {
-        (saved.get("bus"), saved.get("host_port")): (key, saved)
-        for key, saved in state.items()
-        if saved.get("vendor") == "05ac" and saved.get("host_port") and (saved.get("qemu_id") or saved.get("managed_by_reims"))
+        (saved.get("bus"), saved.get("host_port")): saved
+        for saved in state.values() if saved.get("vendor") == "05ac" and saved.get("host_port")
     }
-    for key, device in list(devices_by_id.items()):
-        if (device.get("vendor") == "05ac" and not device.get("attached")
-                and (device.get("bus"), device.get("host_port")) in attached_apple_ports):
-            saved_key, saved = attached_apple_ports[(device.get("bus"), device.get("host_port"))]
-            # iOS can change its product ID and address during its first enumeration.
-            # Keep the original QEMU handle for Detach and hide the stale row.
-            devices_by_id.pop(saved_key, None)
-            device.update({"id": saved_key, "attached": True, "attached_to_running_vm": True,
-                           "available_on_host": False, "qemu_id": saved.get("qemu_id")})
-            if key != saved_key:
-                devices_by_id.pop(key, None)
-                devices_by_id[saved_key] = device
+    for device in devices_by_id.values():
+        previous = attached_apple_ports.get((device.get("bus"), device.get("host_port")))
+        if device.get("vendor") == "05ac" and not device.get("attached") and previous:
+            device["connection_hint"] = (
+                "This iPhone or iPad reappeared after its USB mode changed. Connect this entry "
+                "to replace the earlier connection and finish the handoff."
+            )
     return list(devices_by_id.values())
 
 
@@ -1132,15 +1126,26 @@ def unmount_matching_usb_mount(device: dict) -> list[str]:
     bus = int(device["bus"])
     address = int(device["address"])
     # GVFS encodes USB locations in MTP and GPhoto2 URIs as [usb:BBB,DDD].
-    expected = re.compile(
-        rf"^(?:mtp|gphoto2)://\[usb:0*{bus},0*{address}\]/?$", re.IGNORECASE
-    )
+    expected = re.compile(rf"^(?:mtp|gphoto2)://\[usb:0*{bus},0*{address}\]/?$", re.IGNORECASE)
+    serial = ""
+    node = usb_sysfs_node(device)
+    if node:
+        try:
+            serial = (node / "serial").read_text().strip().lower().replace("-", "")
+        except OSError:
+            pass
     mounts = []
     for line in result.stdout.splitlines():
-        for uri in re.findall(r"(?:mtp|gphoto2)://\[[^\]]+\]/?", line, re.IGNORECASE):
-            if expected.fullmatch(uri):
+        for uri in re.findall(r"(?:afc|mtp|gphoto2)://[^\s]+", line, re.IGNORECASE):
+            normalized = uri.lower().replace("-", "")
+            if expected.fullmatch(uri) or (serial and serial in normalized):
                 mounts.append(uri)
     for uri in dict.fromkeys(mounts):
+        # GVFS lists a mount more than once. Unmounting one URI can also
+        # remove its shadow mount before the next URI is processed.
+        current = subprocess.run([gio, "mount", "-l"], capture_output=True, text=True, timeout=10)
+        if uri not in current.stdout:
+            continue
         try:
             unmounted = subprocess.run(
                 [gio, "mount", "-u", uri],
@@ -1158,6 +1163,23 @@ def unmount_matching_usb_mount(device: dict) -> list[str]:
                 "finish any transfer, then try Attach again."
             )
     return list(dict.fromkeys(mounts))
+
+
+def prepare_apple_usb(name: str, device: dict) -> list[str]:
+    """Suspend the host Apple service and release this phone's GVFS mounts."""
+    stopped = False
+    if usbmuxd_active():
+        set_usbmuxd("stop")
+        host_state = read_usb_host_state()
+        host_state[name] = True
+        write_usb_host_state(host_state)
+        stopped = True
+    try:
+        return unmount_matching_usb_mount(device)
+    except Exception:
+        if stopped:
+            restore_usbmuxd_if_needed(name, {})
+        raise
 
 
 def usb_node_path(device: dict) -> Path:
@@ -1356,18 +1378,6 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
     devices = {device["id"]: device for device in list_usb_devices(name)}
     state = read_usb_state()
     attached = state.setdefault(name, {})
-    if action == "attach":
-        device = devices.get(device_id)
-        if device and device.get("vendor") == "05ac" and device.get("host_port"):
-            if device.get("attached") or device.get("already_represented"):
-                raise ManagerError("This Apple device is already connected to the VM.")
-            if usb_capacity(name)["used"] >= USB_PASSTHROUGH_LIMIT:
-                raise ManagerError("All physical USB device slots are in use.")
-            port = f"{device['bus']}-{device['host_port']}"
-            output = run_reims("usb", name, "--add", port, timeout=90)
-            attached[device_id] = {**device, "managed_by_reims": True, "virtual_input": False}
-            write_usb_state(state)
-            return output or "Apple device assigned to the VM. Unlock it and accept Trust in macOS if prompted."
     if action == "detach":
         saved = attached.get(device_id)
         if saved and saved.get("managed_by_reims"):
@@ -1387,6 +1397,23 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                 raise ManagerError(device.get("connection_hint") or "This USB device is already connected to the VM.")
             if device_id in attached:
                 raise ManagerError("That device is already attached to this VM.")
+            previous = []
+            if device.get("vendor") == "05ac" and device.get("host_port"):
+                previous = [(key, saved) for key, saved in attached.items()
+                            if saved.get("vendor") == "05ac" and saved.get("bus") == device.get("bus")
+                            and saved.get("host_port") == device.get("host_port")]
+                for key, saved in previous:
+                    if saved.get("qemu_id"):
+                        try:
+                            qmp.call("device_del", {"id": saved["qemu_id"]})
+                        except ManagerError as exc:
+                            if "not found" not in str(exc).lower():
+                                raise
+                    elif saved.get("managed_by_reims"):
+                        run_reims("usb", name, "--remove", f"{saved['vendor']}:{saved['product']}", timeout=90)
+                    del attached[key]
+                if previous:
+                    write_usb_state(state)
             capacity = usb_capacity(name)
             if capacity["used"] >= capacity["limit"]:
                 raise ManagerError(
@@ -1409,13 +1436,7 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                         "in Files if you cancel the connection."
                     ) from exc
                 raise
-            host_mounts = unmount_matching_usb_mount(device)
-            if device["vendor"] == "05ac":
-                host_state = read_usb_host_state()
-                if usbmuxd_active():
-                    set_usbmuxd("stop")
-                    host_state[name] = True
-                    write_usb_host_state(host_state)
+            host_mounts = prepare_apple_usb(name, device) if device["vendor"] == "05ac" else unmount_matching_usb_mount(device)
             if not usb_node.exists() or not usb_node_matches(device):
                 if device["vendor"] == "05ac":
                     restore_usbmuxd_if_needed(name, read_usb_state().get(name, {}))
@@ -1441,6 +1462,7 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
             # by the guest. Keep the default reset behavior for other USB devices.
             if device["vendor"] == "05ac":
                 qemu_device["guest-reset"] = False
+                qemu_device["reset-on-close"] = False
             try:
                 qmp.call("device_add", qemu_device)
             except ManagerError as exc:
@@ -1456,7 +1478,7 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                         "open the drive in Files to return it to Linux."
                     )
                 elif host_mounts:
-                    detail += " Its matching Mint mount was released; unplug/reconnect it to restore host access."
+                    detail += " Its matching Mint mounts were released. Reconnect the phone to restore host access."
                 else:
                     detail += (
                         " Close any host app using the device. If it still fails, disconnect it, "
@@ -1471,8 +1493,9 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
             released = [*storage_mounts, *host_mounts]
             suffix = f" Linux released {', '.join(released)}." if released else ""
             return (
-                f"{device['description']} is connected to the VM."
-                f"{suffix} Check macOS System Information → USB to confirm guest detection."
+                f"{device['description']} was assigned to the VM."
+                f"{suffix} If an iPhone reappears as another USB entry, connect that entry once. "
+                "Unlock it and accept Trust in macOS if prompted."
             )
         if action == "detach":
             state_key = device_id if device_id in attached else next(
@@ -1495,7 +1518,8 @@ def _usb_action_locked(name: str, action: str, device_id: str) -> str:
                 )
             del attached[state_key]
             write_usb_state(state)
-            restore_usbmuxd_if_needed(name, attached)
+            if saved.get("vendor") == "05ac":
+                restore_usbmuxd_if_needed(name, attached)
             return "Device returned to Linux. You can use or mount it in Mint again."
     raise ManagerError("Unknown USB action.")
 
