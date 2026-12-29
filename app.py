@@ -2294,7 +2294,7 @@ def guest_link_dispatch(name: str, request: dict) -> dict:
         temp_path = target.parent / f".reims-upload-{upload_id}.part"
         with temp_path.open("xb"):
             pass
-        return {"ok": True, "upload_id": upload_id, "temp_path": temp_path.relative_to(root).as_posix()}
+        return {"ok": True, "upload_id": upload_id, "temp_path": temp_path.relative_to(root.resolve()).as_posix()}
     if action == "file.upload_status":
         root = share_root(name, request.get("location", "main"))
         temp_path = share_member(root, request.get("temp_path", ""))
